@@ -15,24 +15,11 @@ function setPref(name: string, value: boolean | string | number): void {
 }
 
 export const Settings = {
-  get autoUpdateFreqHours(): number {
+  get minimumUpdateIntervalHours(): number {
     try {
-      const val = getPref("autoUpdateFreqHours");
-      return typeof val === "number" ? val : 24;
+      const val = getPref("minimumUpdateIntervalHours");
+      return typeof val === "number" && Number.isInteger(val) && val >= 0 ? val : 24;
     } catch { return 24; }
-  },
-  set autoUpdateFreqHours(v: number) {
-    setPref("autoUpdateFreqHours", v);
-  },
-
-  get autoUpdateEnabled(): boolean {
-    try {
-      const val = getPref("autoUpdateEnabled");
-      return typeof val === "boolean" ? val : true;
-    } catch { return true; }
-  },
-  set autoUpdateEnabled(v: boolean) {
-    setPref("autoUpdateEnabled", v);
   },
 
   get offlineMode(): boolean {

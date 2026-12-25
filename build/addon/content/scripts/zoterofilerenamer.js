@@ -2361,25 +2361,25 @@ html {
         helper.setData({
           target: this.getGlobal("Zotero").Item.prototype,
           funcSign: type,
-          patcher: (original) => function(field, ...args) {
+          patcher: (original) => function(field2, ...args) {
             const originalThis = this;
-            const handler = _thisHelper.data[type][field];
+            const handler = _thisHelper.data[type][field2];
             if (typeof handler === "function") try {
-              return handler(field, args[0], args[1], originalThis, original);
+              return handler(field2, args[0], args[1], originalThis, original);
             } catch (e) {
-              return field + String(e);
+              return field2 + String(e);
             }
-            return original.apply(originalThis, [field, ...args]);
+            return original.apply(originalThis, [field2, ...args]);
           },
           enabled: true
         });
       }
     }
-    register(type, field, hook) {
-      this.data[type][field] = hook;
+    register(type, field2, hook) {
+      this.data[type][field2] = hook;
     }
-    unregister(type, field) {
-      delete this.data[type][field];
+    unregister(type, field2) {
+      delete this.data[type][field2];
     }
     unregisterAll() {
       this.data.getField = {};
@@ -2400,23 +2400,23 @@ html {
   var basicTool = new BasicTool();
   function waitUntil(condition, callback, interval = 100, timeout = 1e4) {
     const start = Date.now();
-    const intervalId2 = basicTool.getGlobal("setInterval")(() => {
+    const intervalId = basicTool.getGlobal("setInterval")(() => {
       if (condition()) {
-        basicTool.getGlobal("clearInterval")(intervalId2);
+        basicTool.getGlobal("clearInterval")(intervalId);
         callback();
-      } else if (Date.now() - start > timeout) basicTool.getGlobal("clearInterval")(intervalId2);
+      } else if (Date.now() - start > timeout) basicTool.getGlobal("clearInterval")(intervalId);
     }, interval);
   }
   var waitUtilAsync = waitUntilAsync;
   function waitUntilAsync(condition, interval = 100, timeout = 1e4) {
     return new Promise((resolve, reject) => {
       const start = Date.now();
-      const intervalId2 = basicTool.getGlobal("setInterval")(() => {
+      const intervalId = basicTool.getGlobal("setInterval")(() => {
         if (condition()) {
-          basicTool.getGlobal("clearInterval")(intervalId2);
+          basicTool.getGlobal("clearInterval")(intervalId);
           resolve();
         } else if (Date.now() - start > timeout) {
-          basicTool.getGlobal("clearInterval")(intervalId2);
+          basicTool.getGlobal("clearInterval")(intervalId);
           reject(/* @__PURE__ */ new Error("timeout"));
         }
       }, interval);
@@ -3604,6 +3604,70 @@ html {
     onStartup: () => onStartup
   });
 
+  // src/modules/inspireIdentifiers.ts
+  function field(item, name) {
+    const value = item.getField(name);
+    return typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
+  }
+  function recid(value) {
+    if (!value || !/^\d+$/.test(value)) return null;
+    const id = Number(value);
+    return Number.isSafeInteger(id) && id > 0 ? String(id) : null;
+  }
+  var INSPIRE_LINK = /^(?:(?:https?:)?\/\/)?(?:www\.)?inspirehep\.net\//i;
+  var RECORD_PATH = /^\/?(?:api\/)?(?:literature|record)\/(\d+)(?=[/?#]|$)/i;
+  var INSPIRE_ID = /^\s*inspire(?:[ -]?hep)?\s*(?:recid|id)\s*:\s*(\d+)\s*$/i;
+  function extractRecidFromRef(ref) {
+    if (typeof ref !== "string") return null;
+    const path = ref.trim().replace(INSPIRE_LINK, "");
+    return recid(path.match(RECORD_PATH)?.[1]);
+  }
+  function deriveRecidFromItem(item) {
+    const archive = field(item, "archive");
+    const location = recid(field(item, "archiveLocation"));
+    if (location && /^inspire(?:[ -]?hep)?$/i.test(archive)) return location;
+    const url = field(item, "url");
+    const fromURL = INSPIRE_LINK.test(url) && extractRecidFromRef(url);
+    if (fromURL) return fromURL;
+    for (const line of field(item, "extra").split(/\r?\n/)) {
+      if (/^FileRenamer(?:Base|Basic|Derived)?:/.test(line)) continue;
+      const id = recid(line.match(INSPIRE_ID)?.[1]);
+      if (id) return id;
+      const text = line.replace(/^\s*(?:inspire(?:[ -]?hep)?|url):/i, "");
+      for (const token of text.split(/[\s<>()"]+/)) {
+        if (!INSPIRE_LINK.test(token)) continue;
+        const linked = extractRecidFromRef(token.replace(/[.,;]$/, ""));
+        if (linked) return linked;
+      }
+    }
+    return archive ? null : location;
+  }
+  function parseDOI(value = "") {
+    const bare = value.replace(/^doi:\s*/i, "");
+    const link = bare.match(/^https?:\/\/(?:dx\.)?doi\.org\/([^?#]+)/i);
+    try {
+      const doi = link ? decodeURIComponent(link[1]) : bare;
+      if (/^10\.\d{4,9}\/\S+$/.test(doi)) return doi.toLowerCase();
+    } catch {
+    }
+  }
+  function parseArxiv(value = "") {
+    const id = value.toLowerCase().replace(/^https?:\/\/(?:(?:www|export)\.)?arxiv\.org\/(?:abs|pdf|html)\//, "").replace(/^(?:arxiv:\s*|10\.48550\/arxiv\.)/, "").replace(/[?#].*$/, "").replace(/(?:v[1-9]\d*)?(?:\.pdf|\/|\s*\[[^\]]+\])?$/, "");
+    if (/^\d{2}(?:0[1-9]|1[0-2])\.\d{4,5}$/.test(id)) return id;
+    const legacy = id.match(/^([a-z-]+)(?:\.[a-z-]+)?\/(\d{2}(?:0[1-9]|1[0-2])\d{3})$/);
+    if (legacy) return legacy[1] + "/" + legacy[2];
+  }
+  function externalIdentifiers(item) {
+    const extra = field(item, "extra");
+    const url = field(item, "url");
+    const doi = parseDOI(field(item, "DOI")) ?? parseDOI(extra.match(/^[ \t]*doi:[ \t]*(\S+)/im)?.[1]) ?? parseDOI(url);
+    const repository = field(item, "repository");
+    const archiveID = field(item, "archiveID");
+    const isArxiv = !repository || /^arxiv$/i.test(repository) || /^arxiv:/i.test(archiveID);
+    const arxiv = parseArxiv(isArxiv ? archiveID : "") ?? parseArxiv(extra.match(/^[ \t]*(?:arxiv|_?eprint):[ \t]*([^\s\[]+)/im)?.[1]) ?? parseArxiv(url) ?? parseArxiv(doi) ?? parseArxiv(field(item, "journalAbbreviation").match(/^arxiv:.+/i)?.[0]) ?? parseArxiv(/^arxiv$/i.test(field(item, "archive")) ? field(item, "archiveLocation") : "");
+    return { doi, arxiv };
+  }
+
   // src/modules/settings.ts
   var PREF_PREFIX = "extensions.zotero.filerenamer.";
   var GLOBAL_PREF = true;
@@ -3614,27 +3678,13 @@ html {
     Zotero.Prefs.set(PREF_PREFIX + name, value, GLOBAL_PREF);
   }
   var Settings = {
-    get autoUpdateFreqHours() {
+    get minimumUpdateIntervalHours() {
       try {
-        const val = getPref("autoUpdateFreqHours");
-        return typeof val === "number" ? val : 24;
+        const val = getPref("minimumUpdateIntervalHours");
+        return typeof val === "number" && Number.isInteger(val) && val >= 0 ? val : 24;
       } catch {
         return 24;
       }
-    },
-    set autoUpdateFreqHours(v) {
-      setPref("autoUpdateFreqHours", v);
-    },
-    get autoUpdateEnabled() {
-      try {
-        const val = getPref("autoUpdateEnabled");
-        return typeof val === "boolean" ? val : true;
-      } catch {
-        return true;
-      }
-    },
-    set autoUpdateEnabled(v) {
-      setPref("autoUpdateEnabled", v);
     },
     get offlineMode() {
       try {
@@ -3721,137 +3771,388 @@ html {
     }
   };
 
-  // src/modules/inspireApi.ts
-  var INSPIRE_API_BASE = "https://inspirehep.net/api";
-  function deriveRecidFromItem(item) {
-    const archiveLocation = item.getField("archiveLocation")?.trim();
-    if (archiveLocation && /^\d+$/.test(archiveLocation)) {
-      return archiveLocation;
-    }
-    const url = item.getField("url");
-    if (url) {
-      const match = url.match(/inspirehep\.net\/(?:literature|record)\/(\d+)/);
-      if (match) return match[1];
-    }
-    const extra = item.getField("extra");
-    if (extra) {
-      const match = extra.match(/inspirehep\.net\/(?:record|literature)\/(\d+)/i);
-      if (match) return match[1];
-    }
-    return null;
-  }
-  function extractRecidFromRef(ref) {
-    const match = ref.match(/\/literature\/(\d+)$/);
-    return match ? match[1] : null;
-  }
-  var CACHE_PREF = "extensions.zotero.filerenamer.inspireCache";
-  var CACHE_TTL = 7 * 24 * 60 * 60 * 1e3;
-  function getCache() {
-    try {
-      const data = Zotero.Prefs.get(CACHE_PREF, true);
-      if (!data) return {};
-      const parsed = JSON.parse(data);
-      const normalized = {};
-      for (const [recid, entry] of Object.entries(parsed)) {
-        if (!entry || typeof entry.timestamp !== "number") continue;
-        normalized[recid] = {
-          timestamp: entry.timestamp,
-          references: entry.references && typeof entry.references === "object" ? entry.references : {},
-          citations: entry.citations && typeof entry.citations === "object" ? entry.citations : {}
-        };
+  // src/modules/inspireClient.ts
+  var MissingRootError = class extends Error {
+  };
+  var LITERATURE = "https://inspirehep.net/api/literature";
+  var PAGE_SIZE = 1e3;
+  var RESULT_WINDOW = 1e4;
+  var requests = [];
+  var blockedUntil = 0;
+  async function waitForSlot() {
+    while (true) {
+      const now = Date.now();
+      while (requests.length && requests[0] <= now - 5100) requests.shift();
+      const waitUntil2 = Math.max(blockedUntil, requests.length >= 15 ? requests[0] + 5100 : 0);
+      if (waitUntil2 <= now) {
+        requests.push(now);
+        return;
       }
-      return normalized;
-    } catch (err) {
-      Zotero.logError(`[FileRenamer] Failed to read INSPIRE cache: ${err}`);
-    }
-    return {};
-  }
-  function saveCache(cache) {
-    try {
-      Zotero.Prefs.set(CACHE_PREF, JSON.stringify(cache), true);
-    } catch (err) {
-      Zotero.logError(`[FileRenamer] Failed to write INSPIRE cache: ${err}`);
+      await new Promise((resolve) => setTimeout(resolve, waitUntil2 - now));
     }
   }
-  function mapsFromCacheEntry(entry) {
-    return {
-      references: new Map(Object.entries(entry.references)),
-      citations: new Map(Object.entries(entry.citations))
-    };
+  function recordID(hit) {
+    const id = String(hit.metadata?.control_number ?? hit.id);
+    if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) {
+      throw new Error("Missing or invalid INSPIRE record number");
+    }
+    return id;
   }
-  async function fetchBaseItemData(recid) {
-    const cache = getCache();
-    const now = Date.now();
-    const cachedEntry = cache[recid];
-    if (cachedEntry) {
-      const isExpired = now - cachedEntry.timestamp >= CACHE_TTL;
-      if (!isExpired || Settings.offlineMode) {
-        Zotero.debug(`[FileRenamer] Using cached INSPIRE data for recid ${recid} (Offline: ${Settings.offlineMode})`);
-        return mapsFromCacheEntry(cachedEntry);
+  async function search(query, fields, size, page = 1) {
+    const url = `${LITERATURE}?q=${encodeURIComponent(query)}&fields=${fields}&sort=mostrecent&size=${size}&page=${page}`;
+    for (let attempt = 0; ; attempt++) {
+      await waitForSlot();
+      if (typeof addon !== "undefined" && !addon.data.alive) throw new Error("Plugin stopped");
+      if (Settings.offlineMode) throw new Error("Offline mode");
+      const response = await Zotero.HTTP.request("GET", url, {
+        noCache: true,
+        timeout: 3e4,
+        successCodes: false,
+        errorDelayMax: 0
+      });
+      if (response.status === 429) {
+        blockedUntil = Date.now() + 5100;
+        if (!attempt) continue;
       }
+      if (response.status !== 200) throw new Error(`INSPIRE HTTP ${response.status}`);
+      const result = JSON.parse(response.responseText)?.hits;
+      const total = result?.total?.value ?? result?.total;
+      if (!Number.isSafeInteger(total) || total < 0 || !Array.isArray(result?.hits) || result.total?.relation === "gte" || result.hits.length > total) {
+        throw new Error("Invalid or incomplete INSPIRE search result");
+      }
+      return { total, hits: result.hits };
     }
-    if (Settings.offlineMode) {
-      Zotero.debug(`[FileRenamer] Offline Mode active. No cache for ${recid}. Skipping.`);
-      return { references: /* @__PURE__ */ new Map(), citations: /* @__PURE__ */ new Map() };
+  }
+  async function lookupIdentifier(kind, value) {
+    const query = kind === "doi" ? `doi:${JSON.stringify(value)}` : `arxiv:${value}`;
+    const field2 = kind === "doi" ? "dois" : "arxiv_eprints";
+    const { hits, total } = await search(query, `control_number,${field2}`, 2);
+    if (total === 0) return null;
+    if (total !== 1 || !hits[0]?.metadata?.[field2]?.some((entry) => entry.value.toLowerCase() === value)) {
+      throw new Error(`Ambiguous or mismatched ${kind} result`);
     }
-    Zotero.debug(`[FileRenamer] Fetching INSPIRE data for recid ${recid}`);
-    let references = /* @__PURE__ */ new Map();
-    let citations = /* @__PURE__ */ new Map();
-    let referencesFetched = false;
-    let citationsFetched = false;
-    try {
-      const refUrl = `${INSPIRE_API_BASE}/literature/${encodeURIComponent(recid)}?fields=metadata.references`;
-      const refRes = await Zotero.HTTP.request("GET", refUrl);
-      if (refRes.status === 200) {
-        const payload = JSON.parse(refRes.responseText);
-        const refs = payload.metadata?.references ?? [];
-        refs.forEach((ref, index) => {
-          if (ref.record?.$ref) {
-            const r = extractRecidFromRef(ref.record.$ref);
-            if (r) references.set(r, index + 1);
+    return recordID(hits[0]);
+  }
+  async function fetchReferences(recid2) {
+    const { total, hits } = await search(`recid:${recid2}`, "control_number,references", 1);
+    const hit = hits[0];
+    if (total !== 1 || !hit?.metadata || recordID(hit) !== recid2) {
+      throw new MissingRootError("INSPIRE record missing or mismatched");
+    }
+    const { references = [] } = hit.metadata;
+    if (!Array.isArray(references)) throw new Error("Invalid INSPIRE bibliography");
+    const positions = /* @__PURE__ */ new Map();
+    references.forEach((reference, index) => {
+      const id = extractRecidFromRef(reference.record?.$ref) ?? reference.reference?.urls?.map((url) => extractRecidFromRef(url.value)).find(Boolean);
+      if (id && !positions.has(id)) positions.set(id, index + 1);
+    });
+    return positions;
+  }
+  async function fetchCitations(recid2) {
+    const dates = /* @__PURE__ */ new Map();
+    async function readRange(low, high) {
+      const range = high !== void 0 ? ` AND recid:${low}->${high}` : low > 1 ? ` AND recid:>${low - 1}` : "";
+      const query = `refersto:recid:${recid2}${range}`;
+      const readPage = (page) => search(query, "control_number,earliest_date", PAGE_SIZE, page);
+      const first = await readPage(1);
+      const before = dates.size;
+      if (first.total > RESULT_WINDOW) {
+        const pivot = high === void 0 ? Math.max(1e6, low * 2) : Math.floor((low + high) / 2);
+        if (low === high || !Number.isSafeInteger(pivot)) throw new Error("Invalid citation range");
+        await readRange(low, pivot);
+        await readRange(pivot + 1, high);
+      } else {
+        for (let page = 1; ; page++) {
+          const result = page === 1 ? first : await readPage(page);
+          if (result.total !== first.total || !result.hits.length && result.total > 0) {
+            throw new Error("INSPIRE citation list changed during pagination");
           }
-        });
-        referencesFetched = true;
-      } else {
-        Zotero.logError(`[FileRenamer] API Error fetching references for ${recid}: HTTP ${refRes.status}`);
+          for (const hit of result.hits) {
+            const id = recordID(hit);
+            if (dates.has(id) || Number(id) < low || high !== void 0 && Number(id) > high) {
+              throw new Error("Overlapping INSPIRE citation pages");
+            }
+            const date = hit.metadata?.earliest_date;
+            dates.set(id, date && /^\d{4}(-\d{2}){0,2}$/.test(date) ? date : "unknown");
+          }
+          if (dates.size - before >= first.total) break;
+        }
       }
-      const citUrl = `${INSPIRE_API_BASE}/literature?q=refersto:recid:${encodeURIComponent(recid)}&sort=dateasc&fields=control_number&size=1000`;
-      const citRes = await Zotero.HTTP.request("GET", citUrl);
-      if (citRes.status === 200) {
-        const payload = JSON.parse(citRes.responseText);
-        const hits = payload.hits?.hits ?? [];
-        hits.forEach((hit, index) => {
-          const citingRecid = hit.id || hit.metadata?.control_number;
-          if (citingRecid) citations.set(String(citingRecid), index + 1);
-        });
-        citationsFetched = true;
-      } else {
-        Zotero.logError(`[FileRenamer] API Error fetching citations for ${recid}: HTTP ${citRes.status}`);
+      if (dates.size - before !== first.total) throw new Error("Incomplete INSPIRE citation list");
+    }
+    await readRange(1);
+    const sorted = [...dates].sort(([idA, a], [idB, b]) => a === b ? Number(idA) - Number(idB) : a < b ? -1 : 1);
+    return new Map(sorted.map(([id], index) => [id, index + 1]));
+  }
+
+  // src/modules/relationDatabase.ts
+  var sides = ["references", "citations"];
+  var schema = [
+    // A successful empty list needs its own timestamp, even with no edges.
+    `CREATE TABLE relation_lists (
+    root_recid INTEGER NOT NULL CHECK (root_recid > 0),
+    kind TEXT NOT NULL CHECK (kind IN ('references', 'citations')),
+    refreshed_at INTEGER NOT NULL CHECK (refreshed_at >= 0),
+    PRIMARY KEY (root_recid, kind)
+  )`,
+    `CREATE TABLE relations (
+    root_recid INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    related_recid INTEGER NOT NULL CHECK (related_recid > 0),
+    position INTEGER NOT NULL CHECK (position > 0),
+    PRIMARY KEY (root_recid, kind, related_recid),
+    FOREIGN KEY (root_recid, kind) REFERENCES relation_lists ON DELETE CASCADE
+  )`,
+    `CREATE TABLE identifiers (
+    kind TEXT NOT NULL CHECK (kind IN ('arxiv', 'doi')),
+    identifier TEXT NOT NULL,
+    recid INTEGER CHECK (recid > 0),
+    refreshed_at INTEGER NOT NULL CHECK (refreshed_at >= 0),
+    PRIMARY KEY (kind, identifier)
+  )`
+  ];
+  var RelationDatabase = class {
+    constructor(db) {
+      this.db = db;
+    }
+    async list(recid2, side) {
+      const rows = await this.db.execute(
+        `SELECT refreshed_at, related_recid, position FROM relation_lists
+       LEFT JOIN relations USING (root_recid, kind)
+       WHERE root_recid = ? AND kind = ?`,
+        [Number(recid2), side]
+      );
+      if (!rows.length) return void 0;
+      const positions = /* @__PURE__ */ new Map();
+      for (const row of rows) {
+        const id = row.getResultByName("related_recid");
+        if (id === null) continue;
+        const position = Number(row.getResultByName("position"));
+        if (!validID(id) || !Number.isSafeInteger(position) || position < 1) {
+          throw new Error(`Invalid ${side} entry for INSPIRE ${recid2}`);
+        }
+        positions.set(String(id), position);
       }
-    } catch (err) {
-      Zotero.logError(`[FileRenamer] API Exception fetching data for base item ${recid}: ${err}`);
+      return { timestamp: Number(rows[0].getResultByName("refreshed_at")), positions };
     }
-    if (cachedEntry) {
-      if (!referencesFetched) {
-        references = new Map(Object.entries(cachedEntry.references));
+    async replaceList(recid2, side, positions) {
+      await this.db.executeTransaction(() => this.writeList(recid2, side, positions, Date.now()), "IMMEDIATE");
+    }
+    async writeList(recid2, side, positions, timestamp) {
+      const root = Number(recid2);
+      await this.db.execute("DELETE FROM relations WHERE root_recid = ? AND kind = ?", [root, side]);
+      await this.db.execute(
+        `INSERT INTO relation_lists (root_recid, kind, refreshed_at) VALUES (?, ?, ?)
+       ON CONFLICT(root_recid, kind) DO UPDATE SET refreshed_at = excluded.refreshed_at`,
+        [root, side, timestamp]
+      );
+      const entries = [...positions];
+      for (let start = 0; start < entries.length; start += 200) {
+        const batch = entries.slice(start, start + 200);
+        await this.db.execute(
+          `INSERT INTO relations (root_recid, kind, related_recid, position)
+         VALUES ${batch.map(() => "(?, ?, ?, ?)").join(", ")}`,
+          batch.flatMap(([id, position]) => [root, side, Number(id), position])
+        );
       }
-      if (!citationsFetched) {
-        citations = new Map(Object.entries(cachedEntry.citations));
+    }
+    async identifier(kind, value) {
+      const [row] = await this.db.execute(
+        "SELECT recid, refreshed_at FROM identifiers WHERE kind = ? AND identifier = ?",
+        [kind, value]
+      );
+      if (!row) return void 0;
+      const id = row.getResultByName("recid");
+      if (id !== null && !validID(id)) throw new Error(`Invalid INSPIRE ID for ${value}`);
+      return { recid: id === null ? null : String(id), timestamp: Number(row.getResultByName("refreshed_at")) };
+    }
+    async saveIdentifier(kind, value, recid2, timestamp = Date.now()) {
+      await this.db.execute(
+        `INSERT INTO identifiers (kind, identifier, recid, refreshed_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(kind, identifier) DO UPDATE SET recid = excluded.recid, refreshed_at = excluded.refreshed_at`,
+        [kind, value, recid2 === null ? null : Number(recid2), timestamp]
+      );
+    }
+    async initialize(directory, warnings) {
+      await this.db.execute("PRAGMA foreign_keys = ON");
+      const [row] = await this.db.execute("PRAGMA user_version");
+      const version2 = Number(row.getResultByName("user_version"));
+      if (version2 === 1) return;
+      if (version2 !== 0) throw new Error(`Unsupported FileRenamer database version ${version2}`);
+      const paths = await IOUtils.getChildren(directory);
+      await this.db.executeTransaction(async () => {
+        for (const sql of schema) await this.db.execute(sql);
+        for (const path of paths) {
+          const name = PathUtils.filename(path);
+          const root = /^([1-9]\d*)\.json$/.exec(name)?.[1];
+          if (!root && name !== "identifiers.json") continue;
+          let data;
+          try {
+            data = await IOUtils.readJSON(path);
+          } catch (err) {
+            warnings.push(`Could not import ${name}.`);
+            Zotero.logError(`[FileRenamer] Cannot import ${name}: ${err}`);
+            continue;
+          }
+          if (root) {
+            for (const side of sides) {
+              const entry = data?.[side];
+              const positions = parsePositions(entry?.positions);
+              if (positions && validTime(entry?.timestamp)) {
+                await this.writeList(root, side, positions, entry.timestamp);
+              }
+            }
+          } else {
+            for (const [key, entry] of Object.entries(data ?? {})) {
+              const [kind, ...parts] = key.split(":");
+              if ((kind === "doi" || kind === "arxiv") && parts.length && validID(entry?.recid) && validTime(entry?.timestamp)) {
+                await this.saveIdentifier(kind, parts.join(":"), entry.recid, entry.timestamp);
+              }
+            }
+          }
+        }
+        await this.importLegacyPreferences();
+        await this.db.execute("PRAGMA user_version = 1");
+      }, "IMMEDIATE");
+    }
+    async importLegacyPreferences() {
+      for (const name of ["inspireCache", "localRelationCache"]) {
+        let data;
+        try {
+          const raw = Zotero.Prefs.get(`extensions.zotero.filerenamer.${name}`, true);
+          if (!raw || typeof raw !== "string") continue;
+          data = JSON.parse(raw);
+        } catch (err) {
+          Zotero.logError(`[FileRenamer] Cannot import ${name}: ${err}`);
+          continue;
+        }
+        for (const [id, entry] of Object.entries(data ?? {})) {
+          if (!validID(id) || name === "localRelationCache" && !entry?.hasFetchedRelations) continue;
+          for (const side of sides) {
+            const positions = parsePositions(entry?.[side]);
+            if (!positions?.size) continue;
+            const exists = await this.db.execute(
+              "SELECT 1 FROM relation_lists WHERE root_recid = ? AND kind = ?",
+              [Number(id), side]
+            );
+            if (!exists.length) await this.writeList(id, side, positions, 0);
+          }
+        }
       }
     }
-    if (!referencesFetched && !citationsFetched && cachedEntry) {
-      Zotero.debug(`[FileRenamer] Falling back to stale INSPIRE cache for recid ${recid}`);
-      return mapsFromCacheEntry(cachedEntry);
+  };
+  function validID(id) {
+    return /^[1-9]\d*$/.test(String(id)) && Number.isSafeInteger(Number(id));
+  }
+  function validTime(value) {
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  }
+  function parsePositions(data) {
+    if (!data || typeof data !== "object" || Array.isArray(data)) return;
+    const positions = /* @__PURE__ */ new Map();
+    for (const [id, n] of Object.entries(data)) {
+      if (!validID(id) || !Number.isSafeInteger(n) || n < 1) return;
+      positions.set(id, n);
     }
-    if (referencesFetched || citationsFetched) {
-      cache[recid] = {
-        timestamp: now,
-        references: Object.fromEntries(references),
-        citations: Object.fromEntries(citations)
-      };
-      saveCache(cache);
+    return positions;
+  }
+  async function withRelationDatabase(warnings, work) {
+    const directory = PathUtils.join(Zotero.DataDirectory.dir, "zoterofilerenamer");
+    await IOUtils.makeDirectory(directory, { ignoreExisting: true });
+    const sqlite = Zotero.DB.Sqlite;
+    const db = await sqlite.openConnection({
+      path: PathUtils.join(directory, "relations.sqlite"),
+      openNotExclusive: true,
+      sharedMemoryCache: false
+    });
+    try {
+      const store = new RelationDatabase(db);
+      await store.initialize(directory, warnings);
+      return await work(store);
+    } finally {
+      await db.close();
     }
-    return { references, citations };
+  }
+
+  // src/modules/inspireApi.ts
+  function isRecent(timestamp) {
+    const age = Date.now() - timestamp;
+    return timestamp > 0 && age >= 0 && age < Settings.minimumUpdateIntervalHours * 36e5;
+  }
+  async function fetchBaseItemData(store, recid2, warnings) {
+    const result = {
+      references: /* @__PURE__ */ new Map(),
+      citations: /* @__PURE__ */ new Map(),
+      confirmed: { references: false, citations: false },
+      refreshed: false
+    };
+    let missingRoot = false;
+    for (const side of sides) {
+      const cached = await store.list(recid2, side);
+      if (cached) result[side] = cached.positions;
+      if (missingRoot) continue;
+      if (Settings.offlineMode || cached && isRecent(cached.timestamp)) {
+        result.confirmed[side] = !!cached && cached.timestamp > 0;
+        if (!cached) warnings.push(`No offline ${side} for INSPIRE ${recid2}.`);
+        continue;
+      }
+      let positions;
+      try {
+        positions = await (side === "references" ? fetchReferences(recid2) : fetchCitations(recid2));
+      } catch (err) {
+        if (err instanceof MissingRootError) missingRoot = true;
+        Zotero.logError(`[FileRenamer] Failed to refresh ${side} for ${recid2}: ${err}`);
+        warnings.push(`Could not refresh ${side} for INSPIRE ${recid2}. Keeping previous data.`);
+        continue;
+      }
+      await store.replaceList(recid2, side, positions);
+      result[side] = positions;
+      result.confirmed[side] = true;
+      result.refreshed = true;
+    }
+    return result;
+  }
+  async function resolveItemRecids(store, items, warnings) {
+    const recids = /* @__PURE__ */ new Map();
+    const checked = /* @__PURE__ */ new Map();
+    for (const item of items) {
+      if (typeof addon !== "undefined" && !addon.data.alive) break;
+      const direct = deriveRecidFromItem(item);
+      if (direct) {
+        recids.set(item, direct);
+        continue;
+      }
+      const identifiers = externalIdentifiers(item);
+      for (const kind of ["arxiv", "doi"]) {
+        const value = identifiers[kind];
+        if (!value) continue;
+        const key = `${kind}:${value}`;
+        if (!checked.has(key)) {
+          const cached = await store.identifier(kind, value);
+          let id2 = cached?.recid ?? null;
+          if (!Settings.offlineMode && (!cached || !isRecent(cached.timestamp))) {
+            let match;
+            try {
+              match = await lookupIdentifier(kind, value);
+            } catch (err) {
+              Zotero.logError(`[FileRenamer] INSPIRE ${kind} lookup failed: ${err}`);
+              warnings.push(`Failed to verify ${key} with INSPIRE.`);
+            }
+            if (match !== void 0) {
+              await store.saveIdentifier(kind, value, match);
+              id2 = match;
+            }
+          }
+          checked.set(key, id2);
+        }
+        const id = checked.get(key);
+        if (id) {
+          recids.set(item, id);
+          break;
+        }
+      }
+    }
+    return recids;
   }
 
   // src/modules/notifications.ts
@@ -3879,20 +4180,17 @@ html {
   // src/modules/labeler.ts
   var ADDON_NAME = "FileRenamer";
   var ANY_PREFIX_REGEX = /^(?:\[[^\]\s]+\]\s*)+/;
-  var LABEL_LINE_PREFIX = "FileRenamer:";
+  var LEGACY_LABEL_PREFIX = "FileRenamer:";
+  var BASIC_LABEL_PREFIX = "FileRenamerBasic:";
+  var DERIVED_LABEL_PREFIX = "FileRenamerDerived:";
   var BASE_TITLE_LINE_PREFIX = "FileRenamerBase:";
-  var LOCAL_RELATION_CACHE_PREF = "extensions.zotero.filerenamer.localRelationCache";
   var INTERNAL_UPDATE_TTL_MS = 1500;
   var internalUpdateCounts = /* @__PURE__ */ new Map();
   var LEGAL_BASIC_LABEL_REGEX = /^(?:[A-Za-z]+)?\d+$/;
   var LEGAL_DERIVED_LABEL_REGEX = /^(?:[A-Za-z]+)?\d+-(?:\d+|C\d+)$/;
   function getLabelUpdateMode(title, extra) {
-    const extraLabels = normalizeLabels(extractLabelsFromExtra(extra));
-    const storedBaseTitle = extractBaseTitleFromExtra(extra);
-    if (extraLabels.length > 0) {
-      return "managed";
-    }
-    if (storedBaseTitle !== null && normalizeLabels(extractLabelsFromTitle(title)).length > 0) {
+    if (extractLabelsFromExtra(extra)) return "managed";
+    if (extractBaseTitleFromExtra(extra) !== null && normalizeLabels(extractLabelsFromTitle(title)).length > 0) {
       return "managed";
     }
     if (extractManualBasicLabelsFromTitle(title).length === 1) {
@@ -3952,79 +4250,6 @@ html {
     if (rank1 !== rank2) return rank1 - rank2;
     if (isNum1 && isNum2) return parseInt(t1, 10) - parseInt(t2, 10);
     return t1.localeCompare(t2);
-  }
-  function getLocalRelationCache() {
-    try {
-      const raw = Zotero.Prefs.get(LOCAL_RELATION_CACHE_PREF, true);
-      if (!raw) return {};
-      const parsed = JSON.parse(raw);
-      const cache = {};
-      for (const [recid, entry] of Object.entries(parsed)) {
-        if (!entry || !Array.isArray(entry.labels)) continue;
-        cache[recid] = {
-          labels: normalizeLabels(entry.labels),
-          references: entry.references && typeof entry.references === "object" ? entry.references : {},
-          citations: entry.citations && typeof entry.citations === "object" ? entry.citations : {},
-          hasFetchedRelations: entry.hasFetchedRelations === true,
-          timestamp: typeof entry.timestamp === "number" ? entry.timestamp : 0
-        };
-      }
-      return cache;
-    } catch (err) {
-      Zotero.logError(`[${ADDON_NAME}] Failed to read FileRenamer local relation cache: ${err}`);
-      return {};
-    }
-  }
-  function saveLocalRelationCache(cache) {
-    try {
-      Zotero.Prefs.set(LOCAL_RELATION_CACHE_PREF, JSON.stringify(cache), true);
-    } catch (err) {
-      Zotero.logError(`[${ADDON_NAME}] Failed to write FileRenamer local relation cache: ${err}`);
-    }
-  }
-  function updateLocalRelationCache(recid, patch) {
-    const cache = getLocalRelationCache();
-    const current = cache[recid] ?? {
-      labels: [],
-      references: {},
-      citations: {},
-      hasFetchedRelations: false,
-      timestamp: 0
-    };
-    cache[recid] = {
-      labels: patch.labels ? normalizeLabels(patch.labels) : current.labels,
-      references: patch.references ?? current.references,
-      citations: patch.citations ?? current.citations,
-      hasFetchedRelations: patch.hasFetchedRelations ?? current.hasFetchedRelations,
-      timestamp: patch.timestamp ?? Date.now()
-    };
-    saveLocalRelationCache(cache);
-  }
-  function getLocalCachedRelations(recid) {
-    const entry = getLocalRelationCache()[recid];
-    if (!entry?.hasFetchedRelations) {
-      return null;
-    }
-    return {
-      references: new Map(Object.entries(entry.references)),
-      citations: new Map(Object.entries(entry.citations))
-    };
-  }
-  function setLocalCachedLabels(recid, labels) {
-    const normalized = normalizeLabels(labels);
-    if (normalized.length === 0) return;
-    updateLocalRelationCache(recid, {
-      labels: normalized,
-      timestamp: Date.now()
-    });
-  }
-  function setLocalCachedRelations(recid, data) {
-    updateLocalRelationCache(recid, {
-      references: Object.fromEntries(data.references),
-      citations: Object.fromEntries(data.citations),
-      hasFetchedRelations: true,
-      timestamp: Date.now()
-    });
   }
   function compareAlphaNumericLabel(a, b) {
     const tokensA = a.match(/\d+|[^0-9]/g) || [];
@@ -4116,12 +4341,8 @@ html {
     };
   }
   function extractManualBasicLabelsFromTitle(title) {
-    const labels = parseTitlePrefix(title).labels.filter((label) => !isTruncationLabel(label));
-    const baseLabels = labels.filter(isBaseLabel);
-    if (labels.length !== 1 || baseLabels.length !== 1) {
-      return [];
-    }
-    return baseLabels;
+    const { labels } = parseTitlePrefix(title);
+    return labels.length === 1 && isBaseLabel(labels[0]) ? labels : [];
   }
   function extractLabelsFromTitle(title) {
     return parseTitlePrefix(title).labels;
@@ -4132,9 +4353,6 @@ html {
       return title.trim();
     }
     return title.slice(restStart).trim();
-  }
-  function stripAnyLeadingBracketPrefix(title) {
-    return title.replace(ANY_PREFIX_REGEX, "").trim();
   }
   function hasAnyLeadingBracketPrefix(title) {
     return ANY_PREFIX_REGEX.test(title);
@@ -4151,10 +4369,21 @@ html {
   function isDerivedLabel(label) {
     return LEGAL_DERIVED_LABEL_REGEX.test(label);
   }
+  function splitLabels(labels) {
+    const normalized = normalizeLabels(labels);
+    return { basic: normalized.filter(isBaseLabel), derived: normalized.filter(isDerivedLabel) };
+  }
   function extractLabelsFromExtra(extra) {
-    const match = extra.match(/^FileRenamer:\s*(.+)$/m);
-    if (!match) return [];
-    return match[1].split(",").map((s) => s.trim()).filter(Boolean);
+    const basic = extra.match(/^FileRenamerBasic:(.*)$/m);
+    const derived = extra.match(/^FileRenamerDerived:(.*)$/m);
+    if (basic || derived) {
+      return {
+        basic: splitLabels((basic?.[1] ?? "").split(",")).basic,
+        derived: splitLabels((derived?.[1] ?? "").split(",")).derived
+      };
+    }
+    const legacy = extra.match(/^FileRenamer:(.*)$/m);
+    return legacy ? splitLabels(legacy[1].split(",")) : void 0;
   }
   function extractBaseTitleFromExtra(extra) {
     const match = extra.match(/^FileRenamerBase:(.*)$/m);
@@ -4166,51 +4395,28 @@ html {
   function splitManagedExtra(extra) {
     const otherLines = [];
     let baseTitle = null;
-    for (const line of extra.split("\n")) {
-      if (line.startsWith(LABEL_LINE_PREFIX)) {
+    for (const line of extra.split(/\r?\n/)) {
+      if (line.startsWith(LEGACY_LABEL_PREFIX) || line.startsWith(BASIC_LABEL_PREFIX) || line.startsWith(DERIVED_LABEL_PREFIX)) {
         continue;
       }
       if (line.startsWith(BASE_TITLE_LINE_PREFIX)) {
         baseTitle = line.slice(BASE_TITLE_LINE_PREFIX.length).trimStart();
         continue;
       }
-      if (line.trim()) {
-        otherLines.push(line);
-      }
+      otherLines.push(line);
     }
+    while (otherLines.length && !otherLines[otherLines.length - 1].trim()) otherLines.pop();
     return { otherLines, baseTitle };
   }
   function buildManagedExtra(otherLines, labels, baseTitle) {
     const lines = [...otherLines];
-    const finalLabels = normalizeLabels(labels);
-    if (finalLabels.length > 0) {
-      lines.push(`${LABEL_LINE_PREFIX} ${finalLabels.join(", ")}`);
-    }
+    const { basic, derived } = splitLabels(labels);
+    if (basic.length) lines.push(`${BASIC_LABEL_PREFIX} ${basic.join(", ")}`);
+    if (derived.length) lines.push(`${DERIVED_LABEL_PREFIX} ${derived.join(", ")}`);
     if (baseTitle !== null) {
       lines.push(baseTitle ? `${BASE_TITLE_LINE_PREFIX} ${baseTitle}` : BASE_TITLE_LINE_PREFIX);
     }
     return lines.join("\n").trim();
-  }
-  function setStoredBaseTitleOnItem(item, baseTitle) {
-    const extra = item.getField("extra") || "";
-    const labels = extractLabelsFromExtra(extra);
-    const managedExtra = splitManagedExtra(extra);
-    item.setField(
-      "extra",
-      buildManagedExtra(managedExtra.otherLines, labels, baseTitle)
-    );
-  }
-  async function ensureStoredBaseTitle(item, _options = {}) {
-    const extra = item.getField("extra") || "";
-    if (extractBaseTitleFromExtra(extra) !== null) {
-      return;
-    }
-    const currentTitle = stripLabel(item.getField("title") || "");
-    setStoredBaseTitleOnItem(item, currentTitle);
-  }
-  function syncStoredBaseTitleFromCurrentTitle(item) {
-    const currentTitle = stripAnyLeadingBracketPrefix(item.getField("title") || "");
-    setStoredBaseTitleOnItem(item, currentTitle);
   }
   function normalizeLabels(labels) {
     const cleaned = [];
@@ -4326,14 +4532,16 @@ html {
     }
     return itemsToScan.filter((item) => item?.isRegularItem?.());
   }
+  function itemLabels(item) {
+    const extra = String(item.getField("extra") || "");
+    const stored = extractLabelsFromExtra(extra);
+    if (stored) return stored;
+    const title = String(item.getField("title") || "");
+    return { basic: extractManualBasicLabelsFromTitle(title), derived: [] };
+  }
   function getLabelsFromItem(item) {
-    const extra = item.getField("extra") || "";
-    const extraLabels = extractLabelsFromExtra(extra);
-    if (extraLabels.length > 0) {
-      return normalizeLabels(extraLabels);
-    }
-    const title = item.getField("title") || "";
-    return normalizeLabels(extractLabelsFromTitle(title));
+    const { basic, derived } = itemLabels(item);
+    return [...basic, ...derived];
   }
   function shouldUpdateItemLabels(item) {
     if (!item?.isRegularItem()) {
@@ -4349,9 +4557,9 @@ html {
   }
   function setLabelsOnItem(item, labels) {
     const title = item.getField("title") || "";
-    let extra = item.getField("extra") || "";
+    const extra = item.getField("extra") || "";
     const managedExtra = splitManagedExtra(extra);
-    const baseTitle = managedExtra.baseTitle ?? stripLabel(title);
+    const baseTitle = stripLabel(title) || managedExtra.baseTitle || "";
     const finalLabels = normalizeLabels(labels);
     item.setField(
       "title",
@@ -4359,97 +4567,75 @@ html {
     );
     item.setField(
       "extra",
-      buildManagedExtra(managedExtra.otherLines, finalLabels, managedExtra.baseTitle)
+      buildManagedExtra(managedExtra.otherLines, finalLabels, baseTitle)
     );
   }
-  async function updateItemWithManagedLabels(item, labels, options = {}) {
+  function updateItemWithManagedLabels(item, labels) {
     const originalTitle = item.getField("title") || "";
     const originalExtra = item.getField("extra") || "";
-    if (options.syncBaseFromCurrentTitle) {
-      syncStoredBaseTitleFromCurrentTitle(item);
-    } else {
-      await ensureStoredBaseTitle(item, options);
-    }
     setLabelsOnItem(item, labels);
     const nextTitle = item.getField("title") || "";
     const nextExtra = item.getField("extra") || "";
     return nextTitle !== originalTitle || nextExtra !== originalExtra;
   }
-  async function reconcileLabelsOnItems(items, options = {}) {
+  async function reconcileLabelsOnItems(items) {
     let normalizedCount = 0;
     for (const item of items) {
-      if (!item.isRegularItem()) continue;
-      const originalTitle = item.getField("title") || "";
-      const originalExtra = item.getField("extra") || "";
-      const titleLabels = normalizeLabels(extractLabelsFromTitle(originalTitle));
-      const extraLabels = normalizeLabels(extractLabelsFromExtra(originalExtra));
-      const storedBaseTitle = extractBaseTitleFromExtra(originalExtra);
-      if (extraLabels.length === 0 && titleLabels.length === 0 && storedBaseTitle === null && stripLabel(originalTitle) === originalTitle) {
-        continue;
-      }
-      let sourceLabels = [];
-      if (extraLabels.length > 0) {
-        sourceLabels = extraLabels;
-      } else if (storedBaseTitle !== null) {
-        sourceLabels = titleLabels;
-      } else if (options.allowTitleManagedMigration && titleLabels.length > 0) {
-        sourceLabels = titleLabels;
-      } else {
-        sourceLabels = extractManualBasicLabelsFromTitle(originalTitle);
-      }
-      if (sourceLabels.length === 0) {
-        continue;
-      }
-      if (!await updateItemWithManagedLabels(item, sourceLabels, options)) {
-        continue;
-      }
+      if (!shouldUpdateItemLabels(item) || item.isEditable?.() === false) continue;
+      const labels = getLabelsFromItem(item);
+      if (labels.filter(isBaseLabel).length > 1) continue;
+      if (!updateItemWithManagedLabels(item, labels)) continue;
       await saveItemWithInternalGuard(item);
       normalizedCount++;
     }
     return normalizedCount;
   }
-  async function ensureLabelConsistencyBeforeActivation() {
-    let normalizedCount = 0;
-    for (const library of Zotero.Libraries.getAll()) {
-      const items = await Zotero.Items.getAll(library.libraryID);
-      normalizedCount += await reconcileLabelsOnItems(items, {
-        allowTitleManagedMigration: true
-      });
-    }
-    Zotero.debug(
-      `[${ADDON_NAME}] Startup label consistency check normalized ${normalizedCount} item(s)`
-    );
+  function itemState(item) {
+    const title = String(item.getField("title") || "");
+    const extra = String(item.getField("extra") || "");
+    return JSON.stringify([
+      item.deleted,
+      getLabelUpdateMode(title, extra),
+      getLabelsFromItem(item),
+      deriveRecidFromItem(item) ?? externalIdentifiers(item)
+    ]);
   }
-  async function getBasicItems() {
-    const itemsToScan = await getCurrentScopeItems();
-    Zotero.debug(`[FileRenamer] getBasicItems: total items to scan = ${itemsToScan.length}`);
-    const basicItems = [];
-    const recidToLabel = /* @__PURE__ */ new Map();
+  async function getBasicItems(scope) {
+    const candidates = /* @__PURE__ */ new Map();
     const errors = [];
-    for (const item of itemsToScan) {
-      if (!item.isRegularItem()) continue;
-      const title = item.getField("title");
-      const labels = getLabelsFromItem(item);
-      if (labels.length === 0) continue;
-      const bases = labels.filter(isBaseLabel);
-      if (bases.length > 1) {
-        errors.push(`File "${title.substring(0, 30)}..." has multiple basic labels (${bases.join(", ")}). Ignored.`);
-        continue;
-      }
-      if (bases.length === 1) {
-        const label = bases[0];
-        const recid = deriveRecidFromItem(item);
-        Zotero.debug(`[FileRenamer] Found base [${label}] in "${title.substring(0, 40)}" -> recid=${recid}`);
-        if (recid) {
-          basicItems.push(item);
-          recidToLabel.set(recid, label);
-        } else {
-          errors.push(`Basic file "${title.substring(0, 30)}..." ([${label}]) has no INSPIRE recid.`);
-        }
+    const unresolved = /* @__PURE__ */ new Set();
+    for (const item of scope ?? await getCurrentScopeItems()) {
+      if (!item?.isRegularItem() || item.deleted) continue;
+      const { basic } = itemLabels(item);
+      if (basic.length > 1) {
+        errors.push(`"${item.getField("title")}" has multiple basic labels. Skipped.`);
+        for (const label of basic) unresolved.add(label);
+      } else if (basic.length === 1) {
+        candidates.set(item, basic[0]);
       }
     }
-    Zotero.debug(`[FileRenamer] getBasicItems: found ${basicItems.length} basic items, ${errors.length} errors`);
-    return { items: basicItems, recidToLabel, errors };
+    return { items: [...candidates.keys()], candidates, unresolved, errors };
+  }
+  async function resolveRoots(store, scope, targets) {
+    const { items, candidates, unresolved, errors } = await getBasicItems(scope);
+    const all = [.../* @__PURE__ */ new Set([...items, ...targets])];
+    const snapshots = new Map(all.map((item) => [item, itemState(item)]));
+    const recids = await resolveItemRecids(store, items.length ? all : [], errors);
+    const roots = /* @__PURE__ */ new Map();
+    for (const [item, label] of candidates) {
+      const recid2 = recids.get(item);
+      if (!recid2) {
+        errors.push(`Could not identify basic paper [${label}] in INSPIRE.`);
+        unresolved.add(label);
+      } else if (roots.has(label) && roots.get(label) !== recid2) {
+        errors.push(`[${label}] identifies different papers. Skipped this label.`);
+        unresolved.add(label);
+      } else {
+        roots.set(label, recid2);
+      }
+    }
+    for (const label of unresolved) roots.delete(label);
+    return { items, roots, unresolved, recids, errors, snapshots };
   }
   async function getNextBasicIndex(prefix) {
     const items = await getCurrentScopeItems();
@@ -4471,9 +4657,13 @@ html {
   }
   async function markAsBasic(items) {
     const prefix = Settings.basicLabelPrefix;
+    if (!/^[A-Za-z]*$/.test(prefix)) {
+      showCornerNotification(ADDON_NAME, "Use only letters A\u2013Z or an empty basic label prefix.", "warning");
+      return;
+    }
     let nextIndex = await getNextBasicIndex(prefix);
     for (const item of items) {
-      if (!item.isRegularItem()) continue;
+      if (!item.isRegularItem() || item.isEditable?.() === false) continue;
       const currentTitle = item.getField("title");
       const labels = getLabelsFromItem(item);
       if (hasBasicLabel(labels)) {
@@ -4483,151 +4673,133 @@ html {
       const label = generateBasicLabel(nextIndex, prefix);
       nextIndex++;
       labels.push(label);
-      if (!await updateItemWithManagedLabels(item, labels)) {
+      if (!updateItemWithManagedLabels(item, labels)) {
         continue;
       }
       await saveItemWithInternalGuard(item);
       Zotero.debug(`[${ADDON_NAME}] Marked "${stripLabel(currentTitle)}" as [${label}]`);
     }
   }
-  async function numberFromBasics(items, options = {}) {
-    const silent = options.silent ?? false;
-    const allowUnlabeledLookup = options.createBasicForUnlabeled ?? false;
-    const { recidToLabel, errors: baseErrors } = await getBasicItems();
-    const skipReasons = [...baseErrors];
-    if (recidToLabel.size === 0) {
-      if (!silent) {
-        showCornerNotification(
-          ADDON_NAME,
-          allowUnlabeledLookup ? [
-            "No basic references found in the current view.",
-            "Update Labels only derives labels from existing basic items.",
-            "Use Mark as Basic if you want to create a new basic label.",
-            ...baseErrors.slice(0, 5)
-          ] : [
-            "No basic references found in the current view.",
-            "Basic items need a label such as [1] or [N1].",
-            "Each basic item also needs an INSPIRE recid.",
-            ...baseErrors.slice(0, 5)
-          ],
-          "warning",
-          6500
-        );
-      }
-      return;
-    }
-    const sourcesMap = new Map(recidToLabel);
-    const baseDataMap = /* @__PURE__ */ new Map();
-    Zotero.debug(`[${ADDON_NAME}] Extracting data for ${sourcesMap.size} root structures...`);
-    for (const [recid, label] of sourcesMap.entries()) {
-      let data = getLocalCachedRelations(recid);
-      if (data) {
-        Zotero.debug(`[${ADDON_NAME}] Using FileRenamer local relation cache for recid ${recid}`);
-      } else {
-        data = await fetchBaseItemData(recid);
-        setLocalCachedRelations(recid, data);
-      }
-      setLocalCachedLabels(recid, [label]);
-      baseDataMap.set(label, data);
-    }
-    let processedCount = 0;
-    let skippedCount = 0;
-    for (const item of items) {
-      if (!item.isRegularItem()) continue;
-      const title = item.getField("title");
-      const shortTitle = title.length > 30 ? title.substring(0, 30) + "..." : title;
-      const extra = item.getField("extra") || "";
-      const mode = getLabelUpdateMode(title, extra);
-      if (mode === "unlabeled" && !allowUnlabeledLookup) {
-        continue;
-      }
-      if (mode === "invalid-prefix") {
-        skipReasons.push(`"${shortTitle}" has a hand-written label that was left unchanged.`);
-        skippedCount++;
-        continue;
-      }
-      let labels = getLabelsFromItem(item);
-      const bases = labels.filter(isBaseLabel);
-      if (bases.length > 1) {
-        skipReasons.push(`"${shortTitle}" has multiple base tags, skipping.`);
-        skippedCount++;
-        continue;
-      }
-      const recid = deriveRecidFromItem(item);
-      if (!recid) {
-        skipReasons.push(`"${shortTitle}" has no INSPIRE recid.`);
-        skippedCount++;
-        continue;
-      }
-      try {
-        const derivedLabels = [];
-        for (const [baseLabel, baseData] of baseDataMap.entries()) {
-          if (bases.includes(baseLabel)) continue;
-          if (baseData.references.has(recid)) {
-            derivedLabels.push(`${baseLabel}-${baseData.references.get(recid)}`);
-          }
-          if (baseData.citations.has(recid)) {
-            derivedLabels.push(`${baseLabel}-C${baseData.citations.get(recid)}`);
-          }
+  function labelsForRecord(recid2, current, roots, unresolved) {
+    const derived = current.derived.filter((label) => {
+      const [base, suffix] = label.split("-");
+      if (current.basic.includes(base)) return false;
+      if (unresolved.has(base)) return true;
+      const data = roots.get(base);
+      const side = suffix.startsWith("C") ? "citations" : "references";
+      return data && (!recid2 || !data.confirmed[side]);
+    });
+    if (recid2) {
+      for (const [base, data] of roots) {
+        if (current.basic.includes(base)) continue;
+        for (const side of ["references", "citations"]) {
+          const index = data[side].get(recid2);
+          if (!index) continue;
+          const prefix = `${base}-${side === "citations" ? "C" : ""}`;
+          if (!data.confirmed[side] && derived.some((label) => label.startsWith(prefix) && /^\d+$/.test(label.slice(prefix.length)))) continue;
+          derived.push(prefix + index);
         }
-        if (derivedLabels.length === 0) {
-          if (mode === "unlabeled") {
-            skipReasons.push(
-              `"${shortTitle}" was not found in FileRenamer cache, INSPIRE cache, or live INSPIRE lookup. No label was created.`
-            );
-            skippedCount++;
-            continue;
-          }
-          if (bases.length === 1 && await updateItemWithManagedLabels(item, bases, {
-            preferCurrentTitle: options.preferCurrentTitle
-          })) {
-            await saveItemWithInternalGuard(item);
-            setLocalCachedLabels(recid, bases);
-            processedCount++;
-          }
-          skipReasons.push(`"${shortTitle}" is not cited by, and does not cite, any basic papers.`);
-          skippedCount++;
+      }
+    }
+    return normalizeLabels([...current.basic, ...derived]);
+  }
+  async function numberFromBasics(items, options = {}) {
+    const scope = options.scope ?? await getCurrentScopeItems();
+    const warnings = [];
+    const byLibrary = /* @__PURE__ */ new Map();
+    for (const item of items) {
+      if (!item?.isRegularItem() || item.deleted) continue;
+      if (item.isEditable?.() === false) {
+        warnings.push("Skipped a read-only item.");
+        continue;
+      }
+      const title = String(item.getField("title") || "");
+      const mode = getLabelUpdateMode(title, String(item.getField("extra") || ""));
+      if (mode === "unlabeled" && !options.includeUnlabeled) continue;
+      if (mode === "invalid-prefix" || itemLabels(item).basic.length > 1) {
+        warnings.push(`"${title.slice(0, 40)}" has an invalid or ambiguous prefix. Left unchanged.`);
+        continue;
+      }
+      const group = byLibrary.get(item.libraryID) ?? [];
+      group.push(item);
+      byLibrary.set(item.libraryID, group);
+    }
+    let changed = 0;
+    let refreshed = 0;
+    const records = /* @__PURE__ */ new Map();
+    await withRelationDatabase(warnings, async (store) => {
+      for (const [libraryID, targets] of byLibrary) {
+        const libraryScope = scope.filter((item) => item.libraryID === libraryID);
+        if (!libraryScope.length) {
+          warnings.push("Could not read the current view. Labels left unchanged.");
           continue;
         }
-        labels = [...bases, ...derivedLabels];
-        if (await updateItemWithManagedLabels(item, labels, {
-          preferCurrentTitle: options.preferCurrentTitle
-        })) {
-          await saveItemWithInternalGuard(item);
-          setLocalCachedLabels(recid, labels);
-          if (mode === "unlabeled") {
-            const ownData = await fetchBaseItemData(recid);
-            setLocalCachedRelations(recid, ownData);
-          }
-          processedCount++;
+        const { items: basics, roots, unresolved, recids, errors, snapshots } = await resolveRoots(store, libraryScope, targets);
+        warnings.push(...errors);
+        if (!roots.size && !unresolved.size) {
+          warnings.push("No basic papers in this view. Use Mark to assign a basic label.");
         }
-        Zotero.debug(`[${ADDON_NAME}] Labeled "${shortTitle}"`);
-      } catch (err) {
-        skipReasons.push(`"${shortTitle}": Error - ${err}`);
-        skippedCount++;
+        const data = /* @__PURE__ */ new Map();
+        for (const [label, recid2] of roots) {
+          if (typeof addon !== "undefined" && !addon.data.alive) return;
+          let record = records.get(recid2);
+          if (!record) {
+            record = await fetchBaseItemData(store, recid2, warnings);
+            records.set(recid2, record);
+            if (record.refreshed) refreshed++;
+          }
+          data.set(label, record);
+        }
+        const changedSinceLookup = (item) => snapshots.get(item) !== itemState(item);
+        if (basics.some(changedSinceLookup)) {
+          warnings.push("Basic papers changed during lookup. Run Update again.");
+          continue;
+        }
+        for (const item of targets) {
+          if (typeof addon !== "undefined" && !addon.data.alive) return;
+          const title = String(item.getField("title") || "").slice(0, 40);
+          if (changedSinceLookup(item) || item.deleted || item.isEditable?.() === false) {
+            warnings.push(`"${title}" changed during lookup. Left unchanged.`);
+            continue;
+          }
+          const recid2 = recids.get(item);
+          if (!recid2 && roots.size) warnings.push(`Could not identify "${title}" in INSPIRE.`);
+          try {
+            const labels = labelsForRecord(recid2, itemLabels(item), data, unresolved);
+            if (!labels.length && !shouldUpdateItemLabels(item)) {
+              if (recid2) warnings.push(`No relationship found for "${title}".`);
+              continue;
+            }
+            if (updateItemWithManagedLabels(item, labels)) {
+              await saveItemWithInternalGuard(item);
+              changed++;
+            }
+          } catch (err) {
+            warnings.push(`Could not update "${title}": ${err}`);
+          }
+        }
       }
-    }
-    const win = Zotero.getMainWindow();
-    if (!silent && win) {
-      const lines = [
-        `${processedCount} item(s) labeled`,
-        `${skippedCount} item(s) skipped`,
-        ...skipReasons.slice(0, 6)
-      ].filter(Boolean);
-      if (skipReasons.length > 6) {
-        lines.push(`...and ${skipReasons.length - 6} more`);
+    });
+    if (!options.silent) {
+      const lines = [];
+      if (Settings.offlineMode) {
+        lines.push("Offline mode. Used the local database.");
+      } else if (records.size) {
+        const recent = [...records.values()].filter(
+          (record) => !record.refreshed && record.confirmed.references && record.confirmed.citations
+        ).length;
+        if (refreshed) lines.push(`Refreshed INSPIRE data for ${refreshed} basic paper(s).`);
+        if (recent) lines.push(`Reused recent data for ${recent} basic paper(s).`);
       }
-      showCornerNotification(
-        ADDON_NAME,
-        lines,
-        skippedCount > 0 ? "warning" : "success"
-      );
+      lines.push(`Updated labels on ${changed} item(s).`, ...warnings.slice(0, 5));
+      if (warnings.length > 5) lines.push(`\u2026and ${warnings.length - 5} more warnings.`);
+      showCornerNotification(ADDON_NAME, lines, warnings.length ? "warning" : "success");
     }
   }
   async function clearLabels(items) {
     let clearedCount = 0;
     for (const item of items) {
-      if (!item.isRegularItem()) continue;
+      if (!item.isRegularItem() || item.isEditable?.() === false) continue;
       const currentTitle = item.getField("title");
       const strippedTitle = stripLabel(currentTitle);
       let hasChanges = false;
@@ -4637,8 +4809,8 @@ html {
       }
       const extra = item.getField("extra") || "";
       const managedExtra = splitManagedExtra(extra);
-      if (extra && extra.includes(LABEL_LINE_PREFIX)) {
-        const newExtra = buildManagedExtra(managedExtra.otherLines, [], managedExtra.baseTitle);
+      if (extractLabelsFromExtra(extra)) {
+        const newExtra = buildManagedExtra(managedExtra.otherLines, [], strippedTitle);
         item.setField("extra", newExtra);
         hasChanges = true;
       }
@@ -4667,43 +4839,39 @@ html {
     itemMenu.appendChild(mainMenu);
     const mainPopup = doc.createXULElement("menupopup");
     mainMenu.appendChild(mainPopup);
-    const numberItem = doc.createXULElement("menuitem");
-    numberItem.id = `${MENU_ID_PREFIX}-number`;
-    numberItem.setAttribute("label", "Update Labels");
-    numberItem.addEventListener("command", async () => {
-      const items = ZoteroPane.getSelectedItems().filter((item) => item?.isRegularItem?.());
-      if (items.length > 0) {
-        await numberFromBasics(items, { createBasicForUnlabeled: true });
-      }
-    });
-    mainPopup.appendChild(numberItem);
-    const markItem = doc.createXULElement("menuitem");
-    markItem.id = `${MENU_ID_PREFIX}-mark`;
-    markItem.setAttribute("label", "Mark as Basic");
-    markItem.addEventListener("command", async () => {
-      const items = ZoteroPane.getSelectedItems();
-      if (items.length > 0) await markAsBasic(items);
-    });
-    mainPopup.appendChild(markItem);
-    const clearItem = doc.createXULElement("menuitem");
-    clearItem.id = `${MENU_ID_PREFIX}-clear`;
-    clearItem.setAttribute("label", "Clear Labels");
-    clearItem.addEventListener("command", async () => {
-      const items = ZoteroPane.getSelectedItems();
-      if (items.length > 0) await clearLabels(items);
-    });
-    mainPopup.appendChild(clearItem);
-    mainPopup.appendChild(doc.createXULElement("menuseparator"));
-    const updateAllItem = doc.createXULElement("menuitem");
-    updateAllItem.id = `${MENU_ID_PREFIX}-update-all`;
-    updateAllItem.setAttribute("label", "Update All");
-    updateAllItem.addEventListener("command", async () => {
-      const items = filterItemsEligibleForLabelUpdate(getItemsInCurrentView());
-      if (items.length > 0) {
-        await numberFromBasics(items);
-      }
-    });
-    mainPopup.appendChild(updateAllItem);
+    const actions = {
+      Update: (items) => numberFromBasics(items, {
+        includeUnlabeled: true
+      }),
+      Mark: markAsBasic,
+      Clear: clearLabels
+    };
+    let busy = false;
+    for (const [label, action] of Object.entries(actions)) {
+      const command = doc.createXULElement("menuitem");
+      command.id = `${MENU_ID_PREFIX}-${label.toLowerCase()}`;
+      command.setAttribute("label", label);
+      command.addEventListener("command", async () => {
+        if (busy) return;
+        const items = ZoteroPane.getSelectedItems().filter((item) => item?.isRegularItem?.());
+        if (!items.length) return;
+        busy = true;
+        mainMenu.setAttribute("disabled", "true");
+        try {
+          if (label === "Update") {
+            showCornerNotification("FileRenamer", "Updating INSPIRE relationships and selected labels\u2026", "info", 2500);
+          }
+          await action(items);
+        } catch (err) {
+          Zotero.logError(`[FileRenamer] ${label} failed: ${err}`);
+          showCornerNotification("FileRenamer", `${label} failed. ${err}`, "error");
+        } finally {
+          busy = false;
+          mainMenu.removeAttribute("disabled");
+        }
+      });
+      mainPopup.appendChild(command);
+    }
   }
   function unregisterMenu(win = Zotero.getMainWindow()) {
     const doc = win?.document;
@@ -4712,42 +4880,6 @@ html {
     if (sep) sep.remove();
     const main = doc.getElementById(`${MENU_ID_PREFIX}-main`);
     if (main) main.remove();
-  }
-
-  // src/modules/autoUpdater.ts
-  var intervalId = null;
-  var ADDON_NAME2 = "FileRenamer";
-  function startAutoUpdater() {
-    if (intervalId) {
-      clearInterval(intervalId);
-      intervalId = null;
-    }
-    if (!Settings.autoUpdateEnabled) return;
-    const freqMs = Settings.autoUpdateFreqHours * 60 * 60 * 1e3;
-    Zotero.debug(`[${ADDON_NAME2}] Starting Auto-Updater background task (Frequency: ${Settings.autoUpdateFreqHours}h)`);
-    intervalId = setInterval(async () => {
-      if (Settings.offlineMode || !Settings.autoUpdateEnabled) return;
-      try {
-        Zotero.debug(`[${ADDON_NAME2}] Running silent auto-update loop...`);
-        const libIDs = Zotero.Libraries.getAll().map((l) => l.libraryID);
-        for (const libID of libIDs) {
-          const items = filterItemsEligibleForLabelUpdate(await Zotero.Items.getAll(libID));
-          if (items.length > 0) {
-            await numberFromBasics(items, { silent: true });
-          }
-        }
-        Zotero.debug(`[${ADDON_NAME2}] Silent auto-update loop finished successfully.`);
-      } catch (err) {
-        Zotero.logError(`[${ADDON_NAME2}] Error in silent auto-update loop: ${err}`);
-      }
-    }, freqMs);
-  }
-  function stopAutoUpdater() {
-    if (intervalId) {
-      clearInterval(intervalId);
-      intervalId = null;
-      Zotero.debug(`[${ADDON_NAME2}] Stopped Auto-Updater background task.`);
-    }
   }
 
   // src/modules/itemTreeColumns.ts
@@ -4867,13 +4999,11 @@ html {
   }
 
   // src/hooks.ts
-  var autoUpdaterPrefObserverIDs = [];
   var titleStylingPrefObserverIDs = [];
   var itemNotifierID;
   var pendingItemUpdateTimer;
   var itemUpdateFlushInFlight = false;
-  var pendingAddedItemIDs = /* @__PURE__ */ new Set();
-  var pendingModifiedItemIDs = /* @__PURE__ */ new Set();
+  var pendingItemIDs = /* @__PURE__ */ new Set();
   var ITEM_UPDATE_DEBOUNCE_MS = 350;
   function ensurePendingItemFlush() {
     if (pendingItemUpdateTimer) {
@@ -4884,71 +5014,21 @@ html {
       void flushPendingItemUpdates();
     }, ITEM_UPDATE_DEBOUNCE_MS);
   }
-  function schedulePendingItemUpdates(itemIDs, event) {
-    for (const itemID of itemIDs) {
-      if (event === "modify") {
-        pendingAddedItemIDs.delete(itemID);
-        pendingModifiedItemIDs.add(itemID);
-        continue;
-      }
-      if (!pendingModifiedItemIDs.has(itemID)) {
-        pendingAddedItemIDs.add(itemID);
-      }
-    }
-    ensurePendingItemFlush();
-  }
   async function flushPendingItemUpdates() {
-    if (itemUpdateFlushInFlight) {
-      if ((pendingAddedItemIDs.size > 0 || pendingModifiedItemIDs.size > 0) && !pendingItemUpdateTimer) {
-        ensurePendingItemFlush();
-      }
-      return;
-    }
-    const modifiedItemIDs = [...pendingModifiedItemIDs];
-    const addedItemIDs = [...pendingAddedItemIDs].filter(
-      (itemID) => !pendingModifiedItemIDs.has(itemID)
-    );
-    pendingModifiedItemIDs.clear();
-    pendingAddedItemIDs.clear();
-    if (modifiedItemIDs.length === 0 && addedItemIDs.length === 0) {
-      return;
-    }
+    if (itemUpdateFlushInFlight || !pendingItemIDs.size) return;
+    const ids = [...pendingItemIDs];
+    pendingItemIDs.clear();
     itemUpdateFlushInFlight = true;
     try {
-      const modifiedItems = Zotero.Items.get(modifiedItemIDs).filter(
-        (item) => item && item.isRegularItem()
-      );
-      if (modifiedItems.length > 0) {
-        await reconcileLabelsOnItems(modifiedItems, {
-          preferCurrentTitle: true,
-          syncBaseFromCurrentTitle: true
-        });
-        const itemsToUpdate = filterItemsEligibleForLabelUpdate(modifiedItems);
-        if (itemsToUpdate.length > 0) {
-          await numberFromBasics(itemsToUpdate, {
-            silent: true,
-            preferCurrentTitle: true
-          });
-        }
-      }
-      const addedItems = Zotero.Items.get(addedItemIDs).filter(
-        (item) => item && item.isRegularItem()
-      );
-      if (addedItems.length > 0) {
-        await reconcileLabelsOnItems(addedItems);
-        const itemsToUpdate = filterItemsEligibleForLabelUpdate(addedItems);
-        if (itemsToUpdate.length > 0) {
-          await numberFromBasics(itemsToUpdate, { silent: true });
-        }
-      }
+      const items = filterItemsEligibleForLabelUpdate(Zotero.Items.get(ids));
+      if (!items.length) return;
+      await reconcileLabelsOnItems(items);
       refreshBasicTitleStyling();
     } catch (err) {
-      Zotero.logError(`[FileRenamer] Failed automatic label refresh: ${err}`);
+      Zotero.logError(`[FileRenamer] Failed title reconciliation: ${err}`);
     } finally {
       itemUpdateFlushInFlight = false;
-      if ((pendingAddedItemIDs.size > 0 || pendingModifiedItemIDs.size > 0) && !pendingItemUpdateTimer) {
-        ensurePendingItemFlush();
-      }
+      if (pendingItemIDs.size) ensurePendingItemFlush();
     }
   }
   function registerItemNotifier() {
@@ -4961,7 +5041,6 @@ html {
           if (type !== "item" || event !== "add" && event !== "modify") {
             return;
           }
-          const itemIDs = [];
           for (const id of ids) {
             const itemID = typeof id === "string" ? parseInt(id, 10) : id;
             if (!Number.isFinite(itemID)) {
@@ -4970,12 +5049,9 @@ html {
             if (consumeInternalLabelUpdate(itemID)) {
               continue;
             }
-            itemIDs.push(itemID);
+            pendingItemIDs.add(itemID);
           }
-          if (itemIDs.length === 0) {
-            return;
-          }
-          schedulePendingItemUpdates(itemIDs, event);
+          if (pendingItemIDs.size) ensurePendingItemFlush();
         }
       };
       itemNotifierID = Zotero.Notifier.registerObserver(
@@ -4992,8 +5068,7 @@ html {
       clearTimeout(pendingItemUpdateTimer);
       pendingItemUpdateTimer = void 0;
     }
-    pendingAddedItemIDs.clear();
-    pendingModifiedItemIDs.clear();
+    pendingItemIDs.clear();
     if (!itemNotifierID) {
       return;
     }
@@ -5020,7 +5095,6 @@ html {
     } catch (err) {
       Zotero.logError("[FileRenamer] Failed to register preferences pane: " + err);
     }
-    await ensureLabelConsistencyBeforeActivation();
     await onMainWindowLoad(Zotero.getMainWindow());
     Zotero.debug("[FileRenamer] Plugin started");
   }
@@ -5029,23 +5103,7 @@ html {
     unregisterFileRenamerColumn();
     installBasicTitleStyler();
     refreshBasicTitleStyling();
-    startAutoUpdater();
     registerItemNotifier();
-    if (autoUpdaterPrefObserverIDs.length === 0 && Zotero.Prefs.registerObserver) {
-      const prefNames = [
-        `${config.prefsPrefix}.autoUpdateEnabled`,
-        `${config.prefsPrefix}.autoUpdateFreqHours`
-      ];
-      autoUpdaterPrefObserverIDs = prefNames.map(
-        (prefName) => Zotero.Prefs.registerObserver(
-          prefName,
-          () => {
-            startAutoUpdater();
-          },
-          true
-        )
-      );
-    }
     if (titleStylingPrefObserverIDs.length === 0 && Zotero.Prefs.registerObserver) {
       const prefNames = [
         `${config.prefsPrefix}.highlightBasicTitles`,
@@ -5063,22 +5121,14 @@ html {
         )
       );
     }
-    Zotero.debug("[FileRenamer] Menu registered and Auto-Updater started");
+    Zotero.debug("[FileRenamer] Menu registered");
   }
   async function onMainWindowUnload(_win) {
     unregisterMenu(_win);
   }
   function onShutdown() {
     unregisterMenu();
-    stopAutoUpdater();
     unregisterItemNotifier();
-    for (const observerID of autoUpdaterPrefObserverIDs) {
-      try {
-        Zotero.Prefs.unregisterObserver(observerID);
-      } catch {
-      }
-    }
-    autoUpdaterPrefObserverIDs = [];
     for (const observerID of titleStylingPrefObserverIDs) {
       try {
         Zotero.Prefs.unregisterObserver(observerID);
@@ -5088,6 +5138,7 @@ html {
     titleStylingPrefObserverIDs = [];
     uninstallBasicTitleStyler();
     addon.data.alive = false;
+    delete Zotero[config.addonInstance];
     Zotero.debug("[FileRenamer] Plugin shut down");
   }
 

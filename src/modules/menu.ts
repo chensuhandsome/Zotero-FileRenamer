@@ -2,13 +2,8 @@
  * Right-click context menu registration for FileRenamer.
  */
 
-import {
-  filterItemsEligibleForLabelUpdate,
-  getItemsInCurrentView,
-  markAsBasic,
-  numberFromBasics,
-  clearLabels,
-} from "./labeler";
+import { markAsBasic, numberFromBasics, clearLabels } from "./labeler";
+import { showCornerNotification } from "./notifications";
 
 const MENU_ID_PREFIX = "filerenamer-menu";
 
@@ -34,53 +29,40 @@ export function registerMenu(win: Window = Zotero.getMainWindow()): void {
   const mainPopup = doc.createXULElement("menupopup");
   mainMenu.appendChild(mainPopup);
 
-  // Update selected items from current basic set
-  const numberItem = doc.createXULElement("menuitem");
-  numberItem.id = `${MENU_ID_PREFIX}-number`;
-  numberItem.setAttribute("label", "Update Labels");
-  numberItem.addEventListener("command", async () => {
-    const items = ZoteroPane
-      .getSelectedItems()
-      .filter((item: Zotero.Item) => item?.isRegularItem?.());
-    if (items.length > 0) {
-      await numberFromBasics(items, { createBasicForUnlabeled: true });
-    }
-  });
-  mainPopup.appendChild(numberItem);
+  const actions = {
+    Update: (items: Zotero.Item[]) => numberFromBasics(items, {
+      includeUnlabeled: true,
+    }),
+    Mark: markAsBasic,
+    Clear: clearLabels,
+  };
 
-  // Mark selection as first-order/basic
-  const markItem = doc.createXULElement("menuitem");
-  markItem.id = `${MENU_ID_PREFIX}-mark`;
-  markItem.setAttribute("label", "Mark as Basic");
-  markItem.addEventListener("command", async () => {
-    const items = ZoteroPane.getSelectedItems();
-    if (items.length > 0) await markAsBasic(items);
-  });
-  mainPopup.appendChild(markItem);
-
-  // Clear labels from the current selection only
-  const clearItem = doc.createXULElement("menuitem");
-  clearItem.id = `${MENU_ID_PREFIX}-clear`;
-  clearItem.setAttribute("label", "Clear Labels");
-  clearItem.addEventListener("command", async () => {
-    const items = ZoteroPane.getSelectedItems();
-    if (items.length > 0) await clearLabels(items);
-  });
-  mainPopup.appendChild(clearItem);
-
-  mainPopup.appendChild(doc.createXULElement("menuseparator"));
-
-  const updateAllItem = doc.createXULElement("menuitem");
-  updateAllItem.id = `${MENU_ID_PREFIX}-update-all`;
-  updateAllItem.setAttribute("label", "Update All");
-  updateAllItem.addEventListener("command", async () => {
-    const items = filterItemsEligibleForLabelUpdate(getItemsInCurrentView());
-
-    if (items.length > 0) {
-      await numberFromBasics(items);
-    }
-  });
-  mainPopup.appendChild(updateAllItem);
+  let busy = false;
+  for (const [label, action] of Object.entries(actions)) {
+    const command = doc.createXULElement("menuitem");
+    command.id = `${MENU_ID_PREFIX}-${label.toLowerCase()}`;
+    command.setAttribute("label", label);
+    command.addEventListener("command", async () => {
+      if (busy) return;
+      const items = ZoteroPane.getSelectedItems().filter((item: Zotero.Item) => item?.isRegularItem?.());
+      if (!items.length) return;
+      busy = true;
+      mainMenu.setAttribute("disabled", "true");
+      try {
+        if (label === "Update") {
+          showCornerNotification("FileRenamer", "Updating INSPIRE relationships and selected labels…", "info", 2500);
+        }
+        await action(items);
+      } catch (err) {
+        Zotero.logError(`[FileRenamer] ${label} failed: ${err}`);
+        showCornerNotification("FileRenamer", `${label} failed. ${err}`, "error");
+      } finally {
+        busy = false;
+        mainMenu.removeAttribute("disabled");
+      }
+    });
+    mainPopup.appendChild(command);
+  }
 }
 
 export function unregisterMenu(win: Window = Zotero.getMainWindow()): void {

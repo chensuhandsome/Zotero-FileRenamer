@@ -2,8 +2,7 @@
 </linkset>
 <!-- Preferences declarations -->
 <preferences>
-  <preference id="pref-autoUpdateEnabled" name="extensions.zotero.filerenamer.autoUpdateEnabled" type="bool" />
-  <preference id="pref-autoUpdateFreqHours" name="extensions.zotero.filerenamer.autoUpdateFreqHours" type="int" />
+  <preference id="pref-minimumUpdateIntervalHours" name="extensions.zotero.filerenamer.minimumUpdateIntervalHours" type="int" />
   <preference id="pref-offlineMode" name="extensions.zotero.filerenamer.offlineMode" type="bool" />
   <preference id="pref-maxLabelsShown" name="extensions.zotero.filerenamer.maxLabelsShown" type="int" />
   <preference id="pref-labelColor" name="extensions.zotero.filerenamer.labelColor" type="string" />
@@ -48,29 +47,21 @@
   </html:style>
 
   <vbox class="fr-pref-section">
-    <html:h3 class="fr-pref-title">Auto-Update</html:h3>
-    <vbox class="fr-pref-row">
-      <checkbox
-        id="zotero-prefpane-zoterofilerenamer-autoUpdateEnabled"
-        preference="extensions.zotero.filerenamer.autoUpdateEnabled"
-        label="Enable automatic label refresh"
-      />
-      <html:p class="fr-pref-desc">Periodically refresh eligible labels in the background by reusing or updating INSPIRE cache data.</html:p>
-    </vbox>
+    <html:h3 class="fr-pref-title">Update</html:h3>
     <vbox class="fr-pref-row" style="margin-top: 8px">
       <hbox align="center">
-        <label value="Update frequency (hours):" />
+        <label value="Minimum update interval (hours)" />
         <html:input
           type="number"
-          id="zotero-prefpane-zoterofilerenamer-autoUpdateFreqHours"
-          preference="extensions.zotero.filerenamer.autoUpdateFreqHours"
-          min="1"
-          max="168"
+          id="zotero-prefpane-zoterofilerenamer-minimumUpdateIntervalHours"
+          preference="extensions.zotero.filerenamer.minimumUpdateIntervalHours"
+          min="0"
+          step="1"
           class="fr-pref-input"
           style="width: 60px; margin-left: 8px"
         />
       </hbox>
-      <html:p class="fr-pref-desc">Changes here take effect immediately for the running auto-update task.</html:p>
+      <html:p class="fr-pref-desc">Only Update contacts INSPIRE. It always recalculates selected labels and reuses each paper’s recent data until this interval expires. Set 0 to fetch on every click.</html:p>
     </vbox>
   </vbox>
 

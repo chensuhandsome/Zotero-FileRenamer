@@ -3,9 +3,9 @@
     "zotero-filerenamer@user": {
       "updates": [
         {
-          "version": "1.1.0",
-          "update_link": "https://github.com/user/zotero-filerenamer/releases/download/v1.1.0/zotero-filerenamer.xpi",
-          "update_hash": "sha512:a8cdd31c0c60d3266fe18c8a8b742bfa5887f756374f4e2b0d26c1ef15cb6166aab5de61dbf6458ff50aa727390066a0b8654b364618d9ebf8d094c952885bde",
+          "version": "1.3.0",
+          "update_link": "https://github.com/chensuhandsome/zotero-filerenamer/releases/download/v1.3.0/zotero-filerenamer.xpi",
+          "update_hash": "sha512:48e1fead9429333b572e918fd2f3c15c877a4adc053d2c7236c37eff68e2ae4e069009cc8ad5a53e1568e478f2d2912459337b059fe41b23a06175d18f318084",
           "applications": {
             "zotero": {
               "strict_min_version": "6.999",

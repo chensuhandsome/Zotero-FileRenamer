@@ -7,8 +7,7 @@
 declare namespace _ZoteroTypes {
   interface Prefs {
     PluginPrefsMap: {
-      "autoUpdateEnabled": boolean;
-      "autoUpdateFreqHours": number;
+      "minimumUpdateIntervalHours": number;
       "offlineMode": boolean;
       "maxLabelsShown": number;
       "labelColor": string;

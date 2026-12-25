@@ -34,6 +34,7 @@ declare namespace Zotero {
     getID(field: string): number | false;
   };
   const DB: {
+    Sqlite: object;
     valueQueryAsync(sql: string, params: any[]): Promise<any>;
     queryAsync(sql: string, params: any[]): Promise<any[]>;
   };

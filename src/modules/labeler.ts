@@ -1,43 +1,37 @@
 /**
  * Core labeling logic for Zotero FileRenamer.
  */
-import { deriveRecidFromItem, fetchBaseItemData } from "./inspireApi";
+import { fetchBaseItemData, resolveItemRecids, type BaseItemData } from "./inspireApi";
+import { deriveRecidFromItem, externalIdentifiers } from "./inspireIdentifiers";
+import { withRelationDatabase, type RelationDatabase } from "./relationDatabase";
 import { showCornerNotification } from "./notifications";
 import { Settings } from "./settings";
 
 const ADDON_NAME = "FileRenamer";
 
 const ANY_PREFIX_REGEX = /^(?:\[[^\]\s]+\]\s*)+/;
-const LABEL_LINE_PREFIX = "FileRenamer:";
+const LEGACY_LABEL_PREFIX = "FileRenamer:";
+const BASIC_LABEL_PREFIX = "FileRenamerBasic:";
+const DERIVED_LABEL_PREFIX = "FileRenamerDerived:";
 const BASE_TITLE_LINE_PREFIX = "FileRenamerBase:";
-const LOCAL_RELATION_CACHE_PREF = "extensions.zotero.filerenamer.localRelationCache";
 const INTERNAL_UPDATE_TTL_MS = 1500;
 const internalUpdateCounts = new Map<number, number>();
 const LEGAL_BASIC_LABEL_REGEX = /^(?:[A-Za-z]+)?\d+$/;
 const LEGAL_DERIVED_LABEL_REGEX = /^(?:[A-Za-z]+)?\d+-(?:\d+|C\d+)$/;
 
-type ManagedTitleOptions = {
-  preferCurrentTitle?: boolean;
-  syncBaseFromCurrentTitle?: boolean;
-};
-
-type NumberFromBasicsOptions = ManagedTitleOptions & {
-  createBasicForUnlabeled?: boolean;
+type NumberFromBasicsOptions = {
+  includeUnlabeled?: boolean;
   silent?: boolean;
+  scope?: Zotero.Item[];
 };
 
 export function getLabelUpdateMode(
   title: string,
   extra: string,
 ): "managed" | "manual-basic" | "invalid-prefix" | "unlabeled" {
-  const extraLabels = normalizeLabels(extractLabelsFromExtra(extra));
-  const storedBaseTitle = extractBaseTitleFromExtra(extra);
+  if (extractLabelsFromExtra(extra)) return "managed";
 
-  if (extraLabels.length > 0) {
-    return "managed";
-  }
-
-  if (storedBaseTitle !== null && normalizeLabels(extractLabelsFromTitle(title)).length > 0) {
+  if (extractBaseTitleFromExtra(extra) !== null && normalizeLabels(extractLabelsFromTitle(title)).length > 0) {
     return "managed";
   }
 
@@ -113,120 +107,6 @@ function compareTokens(t1: string, t2: string): number {
   if (isNum1 && isNum2) return parseInt(t1, 10) - parseInt(t2, 10);
 
   return t1.localeCompare(t2);
-}
-
-type LocalRelationCacheEntry = {
-  labels: string[];
-  references: Record<string, number>;
-  citations: Record<string, number>;
-  hasFetchedRelations: boolean;
-  timestamp: number;
-};
-
-function getLocalRelationCache(): Record<string, LocalRelationCacheEntry> {
-  try {
-    const raw = Zotero.Prefs.get(LOCAL_RELATION_CACHE_PREF, true) as string;
-    if (!raw) return {};
-
-    const parsed = JSON.parse(raw) as Record<string, Partial<LocalRelationCacheEntry>>;
-    const cache: Record<string, LocalRelationCacheEntry> = {};
-    for (const [recid, entry] of Object.entries(parsed)) {
-      if (!entry || !Array.isArray(entry.labels)) continue;
-      cache[recid] = {
-        labels: normalizeLabels(entry.labels),
-        references:
-          entry.references && typeof entry.references === "object"
-            ? (entry.references as Record<string, number>)
-            : {},
-        citations:
-          entry.citations && typeof entry.citations === "object"
-            ? (entry.citations as Record<string, number>)
-            : {},
-        hasFetchedRelations: entry.hasFetchedRelations === true,
-        timestamp: typeof entry.timestamp === "number" ? entry.timestamp : 0,
-      };
-    }
-    return cache;
-  } catch (err) {
-    Zotero.logError(`[${ADDON_NAME}] Failed to read FileRenamer local relation cache: ${err}`);
-    return {};
-  }
-}
-
-function saveLocalRelationCache(cache: Record<string, LocalRelationCacheEntry>): void {
-  try {
-    Zotero.Prefs.set(LOCAL_RELATION_CACHE_PREF, JSON.stringify(cache), true);
-  } catch (err) {
-    Zotero.logError(`[${ADDON_NAME}] Failed to write FileRenamer local relation cache: ${err}`);
-  }
-}
-
-function updateLocalRelationCache(
-  recid: string,
-  patch: Partial<LocalRelationCacheEntry>,
-): void {
-  const cache = getLocalRelationCache();
-  const current = cache[recid] ?? {
-    labels: [],
-    references: {},
-    citations: {},
-    hasFetchedRelations: false,
-    timestamp: 0,
-  };
-
-  cache[recid] = {
-    labels: patch.labels ? normalizeLabels(patch.labels) : current.labels,
-    references: patch.references ?? current.references,
-    citations: patch.citations ?? current.citations,
-    hasFetchedRelations: patch.hasFetchedRelations ?? current.hasFetchedRelations,
-    timestamp: patch.timestamp ?? Date.now(),
-  };
-
-  saveLocalRelationCache(cache);
-}
-
-function getLocalCachedLabels(recid: string): string[] {
-  const entry = getLocalRelationCache()[recid];
-  return entry ? normalizeLabels(entry.labels) : [];
-}
-
-function getLocalCachedRelations(recid: string): {
-  references: Map<string, number>;
-  citations: Map<string, number>;
-} | null {
-  const entry = getLocalRelationCache()[recid];
-  if (!entry?.hasFetchedRelations) {
-    return null;
-  }
-
-  return {
-    references: new Map(Object.entries(entry.references)),
-    citations: new Map(Object.entries(entry.citations)),
-  };
-}
-
-function setLocalCachedLabels(recid: string, labels: string[]): void {
-  const normalized = normalizeLabels(labels);
-  if (normalized.length === 0) return;
-  updateLocalRelationCache(recid, {
-    labels: normalized,
-    timestamp: Date.now(),
-  });
-}
-
-function setLocalCachedRelations(
-  recid: string,
-  data: {
-    references: Map<string, number>;
-    citations: Map<string, number>;
-  },
-): void {
-  updateLocalRelationCache(recid, {
-    references: Object.fromEntries(data.references),
-    citations: Object.fromEntries(data.citations),
-    hasFetchedRelations: true,
-    timestamp: Date.now(),
-  });
 }
 
 function compareAlphaNumericLabel(a: string, b: string): number {
@@ -353,14 +233,8 @@ function parseTitlePrefix(title: string): {
 }
 
 function extractManualBasicLabelsFromTitle(title: string): string[] {
-  const labels = parseTitlePrefix(title).labels.filter(label => !isTruncationLabel(label));
-  const baseLabels = labels.filter(isBaseLabel);
-
-  if (labels.length !== 1 || baseLabels.length !== 1) {
-    return [];
-  }
-
-  return baseLabels;
+  const { labels } = parseTitlePrefix(title);
+  return labels.length === 1 && isBaseLabel(labels[0]) ? labels : [];
 }
 
 export function extractLabelsFromTitle(title: string): string[] {
@@ -373,10 +247,6 @@ export function stripLabel(title: string): string {
     return title.trim();
   }
   return title.slice(restStart).trim();
-}
-
-function stripAnyLeadingBracketPrefix(title: string): string {
-  return title.replace(ANY_PREFIX_REGEX, "").trim();
 }
 
 function hasAnyLeadingBracketPrefix(title: string): boolean {
@@ -399,10 +269,28 @@ function isDerivedLabel(label: string): boolean {
   return LEGAL_DERIVED_LABEL_REGEX.test(label);
 }
 
-function extractLabelsFromExtra(extra: string): string[] {
-  const match = extra.match(/^FileRenamer:\s*(.+)$/m);
-  if (!match) return [];
-  return match[1].split(",").map(s => s.trim()).filter(Boolean);
+interface ItemLabels {
+  basic: string[];
+  derived: string[];
+}
+
+function splitLabels(labels: string[]): ItemLabels {
+  const normalized = normalizeLabels(labels);
+  return { basic: normalized.filter(isBaseLabel), derived: normalized.filter(isDerivedLabel) };
+}
+
+function extractLabelsFromExtra(extra: string): ItemLabels | undefined {
+  const basic = extra.match(/^FileRenamerBasic:(.*)$/m);
+  const derived = extra.match(/^FileRenamerDerived:(.*)$/m);
+  if (basic || derived) {
+    return {
+      basic: splitLabels((basic?.[1] ?? "").split(",")).basic,
+      derived: splitLabels((derived?.[1] ?? "").split(",")).derived,
+    };
+  }
+  // Read mixed pre-1.3 metadata until this item is next written.
+  const legacy = extra.match(/^FileRenamer:(.*)$/m);
+  return legacy ? splitLabels(legacy[1].split(",")) : undefined;
 }
 
 function extractBaseTitleFromExtra(extra: string): string | null {
@@ -420,19 +308,19 @@ function splitManagedExtra(extra: string): {
   const otherLines: string[] = [];
   let baseTitle: string | null = null;
 
-  for (const line of extra.split("\n")) {
-    if (line.startsWith(LABEL_LINE_PREFIX)) {
+  for (const line of extra.split(/\r?\n/)) {
+    if (line.startsWith(LEGACY_LABEL_PREFIX) || line.startsWith(BASIC_LABEL_PREFIX)
+      || line.startsWith(DERIVED_LABEL_PREFIX)) {
       continue;
     }
     if (line.startsWith(BASE_TITLE_LINE_PREFIX)) {
       baseTitle = line.slice(BASE_TITLE_LINE_PREFIX.length).trimStart();
       continue;
     }
-    if (line.trim()) {
-      otherLines.push(line);
-    }
+    otherLines.push(line);
   }
 
+  while (otherLines.length && !otherLines[otherLines.length - 1].trim()) otherLines.pop();
   return { otherLines, baseTitle };
 }
 
@@ -442,44 +330,14 @@ function buildManagedExtra(
   baseTitle: string | null,
 ): string {
   const lines = [...otherLines];
-  const finalLabels = normalizeLabels(labels);
-
-  if (finalLabels.length > 0) {
-    lines.push(`${LABEL_LINE_PREFIX} ${finalLabels.join(", ")}`);
-  }
+  const { basic, derived } = splitLabels(labels);
+  if (basic.length) lines.push(`${BASIC_LABEL_PREFIX} ${basic.join(", ")}`);
+  if (derived.length) lines.push(`${DERIVED_LABEL_PREFIX} ${derived.join(", ")}`);
   if (baseTitle !== null) {
     lines.push(baseTitle ? `${BASE_TITLE_LINE_PREFIX} ${baseTitle}` : BASE_TITLE_LINE_PREFIX);
   }
 
   return lines.join("\n").trim();
-}
-
-function setStoredBaseTitleOnItem(item: Zotero.Item, baseTitle: string): void {
-  const extra = (item.getField("extra") as string) || "";
-  const labels = extractLabelsFromExtra(extra);
-  const managedExtra = splitManagedExtra(extra);
-  item.setField(
-    "extra",
-    buildManagedExtra(managedExtra.otherLines, labels, baseTitle),
-  );
-}
-
-async function ensureStoredBaseTitle(
-  item: Zotero.Item,
-  _options: ManagedTitleOptions = {},
-): Promise<void> {
-  const extra = (item.getField("extra") as string) || "";
-  if (extractBaseTitleFromExtra(extra) !== null) {
-    return;
-  }
-
-  const currentTitle = stripLabel((item.getField("title") as string) || "");
-  setStoredBaseTitleOnItem(item, currentTitle);
-}
-
-function syncStoredBaseTitleFromCurrentTitle(item: Zotero.Item): void {
-  const currentTitle = stripAnyLeadingBracketPrefix((item.getField("title") as string) || "");
-  setStoredBaseTitleOnItem(item, currentTitle);
 }
 
 export function normalizeLabels(labels: string[]): string[] {
@@ -619,15 +477,19 @@ async function getCurrentScopeItems(): Promise<Zotero.Item[]> {
   return itemsToScan.filter(item => item?.isRegularItem?.());
 }
 
-export function getLabelsFromItem(item: Zotero.Item): string[] {
-  const extra = (item.getField("extra") as string) || "";
-  const extraLabels = extractLabelsFromExtra(extra);
-  if (extraLabels.length > 0) {
-    return normalizeLabels(extraLabels);
-  }
+function itemLabels(item: Zotero.Item): ItemLabels {
+  const extra = String(item.getField("extra") || "");
+  const stored = extractLabelsFromExtra(extra);
+  if (stored) return stored;
+  // The display may still contain an old derived prefix or a [+N] summary.
+  // Only a single hand-written basic label can establish a new root.
+  const title = String(item.getField("title") || "");
+  return { basic: extractManualBasicLabelsFromTitle(title), derived: [] };
+}
 
-  const title = (item.getField("title") as string) || "";
-  return normalizeLabels(extractLabelsFromTitle(title));
+export function getLabelsFromItem(item: Zotero.Item): string[] {
+  const { basic, derived } = itemLabels(item);
+  return [...basic, ...derived];
 }
 
 export function shouldUpdateItemLabels(item: Zotero.Item): boolean {
@@ -647,9 +509,11 @@ export function filterItemsEligibleForLabelUpdate(items: Zotero.Item[]): Zotero.
 
 export function setLabelsOnItem(item: Zotero.Item, labels: string[]): void {
   const title = (item.getField("title") as string) || "";
-  let extra = (item.getField("extra") as string) || "";
+  const extra = (item.getField("extra") as string) || "";
   const managedExtra = splitManagedExtra(extra);
-  const baseTitle = managedExtra.baseTitle ?? stripLabel(title);
+  // The title body may have been edited during a lookup or since Clear.
+  // Strip only FileRenamer prefixes, preserving text like "[Review]".
+  const baseTitle = stripLabel(title) || managedExtra.baseTitle || "";
 
   const finalLabels = normalizeLabels(labels);
   item.setField(
@@ -661,24 +525,13 @@ export function setLabelsOnItem(item: Zotero.Item, labels: string[]): void {
 
   item.setField(
     "extra",
-    buildManagedExtra(managedExtra.otherLines, finalLabels, managedExtra.baseTitle),
+    buildManagedExtra(managedExtra.otherLines, finalLabels, baseTitle),
   );
 }
 
-async function updateItemWithManagedLabels(
-  item: Zotero.Item,
-  labels: string[],
-  options: ManagedTitleOptions = {},
-): Promise<boolean> {
+function updateItemWithManagedLabels(item: Zotero.Item, labels: string[]): boolean {
   const originalTitle = (item.getField("title") as string) || "";
   const originalExtra = (item.getField("extra") as string) || "";
-
-  if (options.syncBaseFromCurrentTitle) {
-    syncStoredBaseTitleFromCurrentTitle(item);
-  } else {
-    await ensureStoredBaseTitle(item, options);
-  }
-
   setLabelsOnItem(item, labels);
 
   const nextTitle = (item.getField("title") as string) || "";
@@ -686,49 +539,13 @@ async function updateItemWithManagedLabels(
   return nextTitle !== originalTitle || nextExtra !== originalExtra;
 }
 
-export async function reconcileLabelsOnItems(
-  items: Zotero.Item[],
-  options: ManagedTitleOptions & { allowTitleManagedMigration?: boolean } = {},
-): Promise<number> {
+export async function reconcileLabelsOnItems(items: Zotero.Item[]): Promise<number> {
   let normalizedCount = 0;
-
   for (const item of items) {
-    if (!item.isRegularItem()) continue;
-
-    const originalTitle = (item.getField("title") as string) || "";
-    const originalExtra = (item.getField("extra") as string) || "";
-    const titleLabels = normalizeLabels(extractLabelsFromTitle(originalTitle));
-    const extraLabels = normalizeLabels(extractLabelsFromExtra(originalExtra));
-    const storedBaseTitle = extractBaseTitleFromExtra(originalExtra);
-
-    if (
-      extraLabels.length === 0 &&
-      titleLabels.length === 0 &&
-      storedBaseTitle === null &&
-      stripLabel(originalTitle) === originalTitle
-    ) {
-      continue;
-    }
-
-    let sourceLabels: string[] = [];
-    if (extraLabels.length > 0) {
-      sourceLabels = extraLabels;
-    } else if (storedBaseTitle !== null) {
-      sourceLabels = titleLabels;
-    } else if (options.allowTitleManagedMigration && titleLabels.length > 0) {
-      sourceLabels = titleLabels;
-    } else {
-      sourceLabels = extractManualBasicLabelsFromTitle(originalTitle);
-    }
-
-    if (sourceLabels.length === 0) {
-      continue;
-    }
-
-    if (!(await updateItemWithManagedLabels(item, sourceLabels, options))) {
-      continue;
-    }
-
+    if (!shouldUpdateItemLabels(item) || item.isEditable?.() === false) continue;
+    const labels = getLabelsFromItem(item);
+    if (labels.filter(isBaseLabel).length > 1) continue;
+    if (!updateItemWithManagedLabels(item, labels)) continue;
     await saveItemWithInternalGuard(item);
     normalizedCount++;
   }
@@ -736,61 +553,52 @@ export async function reconcileLabelsOnItems(
   return normalizedCount;
 }
 
-export async function ensureLabelConsistencyBeforeActivation(): Promise<void> {
-  let normalizedCount = 0;
-
-  for (const library of Zotero.Libraries.getAll()) {
-    const items = await Zotero.Items.getAll(library.libraryID);
-    normalizedCount += await reconcileLabelsOnItems(items, {
-      allowTitleManagedMigration: true,
-    });
-  }
-
-  Zotero.debug(
-    `[${ADDON_NAME}] Startup label consistency check normalized ${normalizedCount} item(s)`,
-  );
+function itemState(item: Zotero.Item): string {
+  const title = String(item.getField("title") || "");
+  const extra = String(item.getField("extra") || "");
+  return JSON.stringify([
+    item.deleted, getLabelUpdateMode(title, extra), getLabelsFromItem(item),
+    deriveRecidFromItem(item) ?? externalIdentifiers(item),
+  ]);
 }
 
-export async function getBasicItems(): Promise<{
-  items: Zotero.Item[];
-  recidToLabel: Map<string, string>;
-  errors: string[];
-}> {
-  const itemsToScan = await getCurrentScopeItems();
-
-  Zotero.debug(`[FileRenamer] getBasicItems: total items to scan = ${itemsToScan.length}`);
-
-  const basicItems: Zotero.Item[] = [];
-  const recidToLabel = new Map<string, string>();
+export async function getBasicItems(scope?: Zotero.Item[]) {
+  const candidates = new Map<Zotero.Item, string>();
   const errors: string[] = [];
-
-  for (const item of itemsToScan) {
-    if (!item.isRegularItem()) continue;
-    const title = item.getField("title") as string;
-    const labels = getLabelsFromItem(item);
-    if (labels.length === 0) continue;
-
-    const bases = labels.filter(isBaseLabel);
-    if (bases.length > 1) {
-      errors.push(`File "${title.substring(0, 30)}..." has multiple basic labels (${bases.join(", ")}). Ignored.`);
-      continue;
-    }
-
-    if (bases.length === 1) {
-      const label = bases[0];
-      const recid = deriveRecidFromItem(item);
-      Zotero.debug(`[FileRenamer] Found base [${label}] in "${title.substring(0, 40)}" -> recid=${recid}`);
-      if (recid) {
-        basicItems.push(item);
-        recidToLabel.set(recid, label);
-      } else {
-        errors.push(`Basic file "${title.substring(0, 30)}..." ([${label}]) has no INSPIRE recid.`);
-      }
+  const unresolved = new Set<string>();
+  for (const item of scope ?? await getCurrentScopeItems()) {
+    if (!item?.isRegularItem() || item.deleted) continue;
+    const { basic } = itemLabels(item);
+    if (basic.length > 1) {
+      errors.push(`"${item.getField("title")}" has multiple basic labels. Skipped.`);
+      for (const label of basic) unresolved.add(label);
+    } else if (basic.length === 1) {
+      candidates.set(item, basic[0]);
     }
   }
+  return { items: [...candidates.keys()], candidates, unresolved, errors };
+}
 
-  Zotero.debug(`[FileRenamer] getBasicItems: found ${basicItems.length} basic items, ${errors.length} errors`);
-  return { items: basicItems, recidToLabel, errors };
+async function resolveRoots(store: RelationDatabase, scope: Zotero.Item[], targets: Zotero.Item[]) {
+  const { items, candidates, unresolved, errors } = await getBasicItems(scope);
+  const all = [...new Set([...items, ...targets])];
+  const snapshots = new Map(all.map(item => [item, itemState(item)]));
+  const recids = await resolveItemRecids(store, items.length ? all : [], errors);
+  const roots = new Map<string, string>();
+  for (const [item, label] of candidates) {
+    const recid = recids.get(item);
+    if (!recid) {
+      errors.push(`Could not identify basic paper [${label}] in INSPIRE.`);
+      unresolved.add(label);
+    } else if (roots.has(label) && roots.get(label) !== recid) {
+      errors.push(`[${label}] identifies different papers. Skipped this label.`);
+      unresolved.add(label);
+    } else {
+      roots.set(label, recid);
+    }
+  }
+  for (const label of unresolved) roots.delete(label);
+  return { items, roots, unresolved, recids, errors, snapshots };
 }
 
 async function getNextBasicIndex(prefix: string): Promise<number> {
@@ -875,15 +683,13 @@ export async function rewriteBasicLabelsToCurrentPrefix(): Promise<void> {
 
     if (currentBase === nextBase) continue;
 
-    if (!(await updateItemWithManagedLabels(item, [nextBase, ...derived]))) {
+    if (!updateItemWithManagedLabels(item, [nextBase, ...derived])) {
       continue;
     }
 
     await saveItemWithInternalGuard(item);
     renamedCount++;
   }
-
-  await numberFromBasics(scopeItems);
 
   showCornerNotification(
     ADDON_NAME,
@@ -897,10 +703,14 @@ export async function rewriteBasicLabelsToCurrentPrefix(): Promise<void> {
 
 export async function markAsBasic(items: Zotero.Item[]): Promise<void> {
   const prefix = Settings.basicLabelPrefix;
+  if (!/^[A-Za-z]*$/.test(prefix)) {
+    showCornerNotification(ADDON_NAME, "Use only letters A–Z or an empty basic label prefix.", "warning");
+    return;
+  }
   let nextIndex = await getNextBasicIndex(prefix);
 
   for (const item of items) {
-    if (!item.isRegularItem()) continue;
+    if (!item.isRegularItem() || item.isEditable?.() === false) continue;
 
     const currentTitle = item.getField("title") as string;
     const labels = getLabelsFromItem(item);
@@ -914,7 +724,7 @@ export async function markAsBasic(items: Zotero.Item[]): Promise<void> {
     nextIndex++;
 
     labels.push(label);
-    if (!(await updateItemWithManagedLabels(item, labels))) {
+    if (!updateItemWithManagedLabels(item, labels)) {
       continue;
     }
 
@@ -924,174 +734,141 @@ export async function markAsBasic(items: Zotero.Item[]): Promise<void> {
   }
 }
 
+function labelsForRecord(
+  recid: string | undefined,
+  current: ItemLabels,
+  roots: Map<string, BaseItemData>,
+  unresolved: Set<string>,
+): string[] {
+  // Rebuild derived labels from the current view, including the empty set.
+  // Only a still-present root whose relation cannot be checked warrants a
+  // fallback. A cleared or out-of-view root can no longer supply a label.
+  const derived = current.derived.filter(label => {
+    const [base, suffix] = label.split("-");
+    if (current.basic.includes(base)) return false;
+    if (unresolved.has(base)) return true;
+    const data = roots.get(base);
+    const side = suffix.startsWith("C") ? "citations" : "references";
+    return data && (!recid || !data.confirmed[side]);
+  });
+
+  if (recid) {
+    for (const [base, data] of roots) {
+      if (current.basic.includes(base)) continue;
+      for (const side of ["references", "citations"] as const) {
+        const index = data[side].get(recid);
+        if (!index) continue;
+        const prefix = `${base}-${side === "citations" ? "C" : ""}`;
+        if (!data.confirmed[side] && derived.some(label =>
+          label.startsWith(prefix) && /^\d+$/.test(label.slice(prefix.length)))) continue;
+        derived.push(prefix + index);
+      }
+    }
+  }
+  return normalizeLabels([...current.basic, ...derived]);
+}
+
+/** The sole entry point for opening the database and contacting INSPIRE. */
 export async function numberFromBasics(
   items: Zotero.Item[],
   options: NumberFromBasicsOptions = {},
 ): Promise<void> {
-  const silent = options.silent ?? false;
-  const allowUnlabeledLookup = options.createBasicForUnlabeled ?? false;
-  const { recidToLabel, errors: baseErrors } = await getBasicItems();
-
-  const skipReasons: string[] = [...baseErrors];
-
-  if (recidToLabel.size === 0) {
-    if (!silent) {
-      showCornerNotification(
-        ADDON_NAME,
-        allowUnlabeledLookup
-          ? [
-              "No basic references found in the current view.",
-              "Update Labels only derives labels from existing basic items.",
-              "Use Mark as Basic if you want to create a new basic label.",
-              ...baseErrors.slice(0, 5),
-            ]
-          : [
-              "No basic references found in the current view.",
-              "Basic items need a label such as [1] or [N1].",
-              "Each basic item also needs an INSPIRE recid.",
-              ...baseErrors.slice(0, 5),
-            ],
-        "warning",
-        6500,
-      );
-    }
-    return;
-  }
-
-  const sourcesMap = new Map<string, string>(recidToLabel);
-  const baseDataMap = new Map<
-    string,
-    {
-      references: Map<string, number>;
-      citations: Map<string, number>;
-    }
-  >();
-
-  Zotero.debug(`[${ADDON_NAME}] Extracting data for ${sourcesMap.size} root structures...`);
-  for (const [recid, label] of sourcesMap.entries()) {
-    let data = getLocalCachedRelations(recid);
-    if (data) {
-      Zotero.debug(`[${ADDON_NAME}] Using FileRenamer local relation cache for recid ${recid}`);
-    } else {
-      data = await fetchBaseItemData(recid);
-      setLocalCachedRelations(recid, data);
-    }
-    setLocalCachedLabels(recid, [label]);
-    baseDataMap.set(label, data);
-  }
-
-  let processedCount = 0;
-  let skippedCount = 0;
-
+  const scope = options.scope ?? await getCurrentScopeItems();
+  const warnings: string[] = [];
+  const byLibrary = new Map<number, Zotero.Item[]>();
   for (const item of items) {
-    if (!item.isRegularItem()) continue;
-
-    const title = item.getField("title") as string;
-    const shortTitle = title.length > 30 ? title.substring(0, 30) + "..." : title;
-    const extra = (item.getField("extra") as string) || "";
-    const mode = getLabelUpdateMode(title, extra);
-
-    if (mode === "unlabeled" && !allowUnlabeledLookup) {
+    if (!item?.isRegularItem() || item.deleted) continue;
+    if (item.isEditable?.() === false) {
+      warnings.push("Skipped a read-only item.");
       continue;
     }
-
-    if (mode === "invalid-prefix") {
-      skipReasons.push(`"${shortTitle}" has a hand-written label that was left unchanged.`);
-      skippedCount++;
+    const title = String(item.getField("title") || "");
+    const mode = getLabelUpdateMode(title, String(item.getField("extra") || ""));
+    if (mode === "unlabeled" && !options.includeUnlabeled) continue;
+    if (mode === "invalid-prefix" || itemLabels(item).basic.length > 1) {
+      warnings.push(`"${title.slice(0, 40)}" has an invalid or ambiguous prefix. Left unchanged.`);
       continue;
     }
+    const group = byLibrary.get(item.libraryID) ?? [];
+    group.push(item);
+    byLibrary.set(item.libraryID, group);
+  }
 
-    let labels = getLabelsFromItem(item);
-    const bases = labels.filter(isBaseLabel);
-    if (bases.length > 1) {
-      skipReasons.push(`"${shortTitle}" has multiple base tags, skipping.`);
-      skippedCount++;
-      continue;
-    }
-
-    const recid = deriveRecidFromItem(item);
-    if (!recid) {
-      skipReasons.push(`"${shortTitle}" has no INSPIRE recid.`);
-      skippedCount++;
-      continue;
-    }
-
-    try {
-      const derivedLabels: string[] = [];
-
-      for (const [baseLabel, baseData] of baseDataMap.entries()) {
-        if (bases.includes(baseLabel)) continue;
-
-        if (baseData.references.has(recid)) {
-          derivedLabels.push(`${baseLabel}-${baseData.references.get(recid)}`);
-        }
-
-        if (baseData.citations.has(recid)) {
-          derivedLabels.push(`${baseLabel}-C${baseData.citations.get(recid)}`);
-        }
-      }
-
-      if (derivedLabels.length === 0) {
-        if (mode === "unlabeled") {
-          skipReasons.push(
-            `"${shortTitle}" was not found in FileRenamer cache, INSPIRE cache, or live INSPIRE lookup. No label was created.`,
-          );
-          skippedCount++;
-          continue;
-        }
-
-        if (
-          bases.length === 1 &&
-          (await updateItemWithManagedLabels(item, bases, {
-            preferCurrentTitle: options.preferCurrentTitle,
-          }))
-        ) {
-          await saveItemWithInternalGuard(item);
-          setLocalCachedLabels(recid, bases);
-          processedCount++;
-        }
-        skipReasons.push(`"${shortTitle}" is not cited by, and does not cite, any basic papers.`);
-        skippedCount++;
+  let changed = 0;
+  let refreshed = 0;
+  const records = new Map<string, BaseItemData>();
+  await withRelationDatabase(warnings, async store => {
+    for (const [libraryID, targets] of byLibrary) {
+      const libraryScope = scope.filter(item => item.libraryID === libraryID);
+      if (!libraryScope.length) {
+        warnings.push("Could not read the current view. Labels left unchanged.");
         continue;
       }
-
-      labels = [...bases, ...derivedLabels];
-      if (
-        await updateItemWithManagedLabels(item, labels, {
-          preferCurrentTitle: options.preferCurrentTitle,
-        })
-      ) {
-        await saveItemWithInternalGuard(item);
-        setLocalCachedLabels(recid, labels);
-        if (mode === "unlabeled") {
-          const ownData = await fetchBaseItemData(recid);
-          setLocalCachedRelations(recid, ownData);
-        }
-        processedCount++;
+      const { items: basics, roots, unresolved, recids, errors, snapshots } =
+        await resolveRoots(store, libraryScope, targets);
+      warnings.push(...errors);
+      if (!roots.size && !unresolved.size) {
+        warnings.push("No basic papers in this view. Use Mark to assign a basic label.");
       }
 
-      Zotero.debug(`[${ADDON_NAME}] Labeled "${shortTitle}"`);
-    } catch (err) {
-      skipReasons.push(`"${shortTitle}": Error - ${err}`);
-      skippedCount++;
-    }
-  }
+      const data = new Map<string, BaseItemData>();
+      for (const [label, recid] of roots) {
+        if (typeof addon !== "undefined" && !addon.data.alive) return;
+        let record = records.get(recid);
+        if (!record) {
+          record = await fetchBaseItemData(store, recid, warnings);
+          records.set(recid, record);
+          if (record.refreshed) refreshed++;
+        }
+        data.set(label, record);
+      }
 
-  const win = Zotero.getMainWindow();
-  if (!silent && win) {
-    const lines = [
-      `${processedCount} item(s) labeled`,
-      `${skippedCount} item(s) skipped`,
-      ...skipReasons.slice(0, 6),
-    ].filter(Boolean) as string[];
-    if (skipReasons.length > 6) {
-      lines.push(`...and ${skipReasons.length - 6} more`);
+      // A lookup may overlap a manual Clear or identifier edit.
+      const changedSinceLookup = (item: Zotero.Item) => snapshots.get(item) !== itemState(item);
+      if (basics.some(changedSinceLookup)) {
+        warnings.push("Basic papers changed during lookup. Run Update again.");
+        continue;
+      }
+      for (const item of targets) {
+        if (typeof addon !== "undefined" && !addon.data.alive) return;
+        const title = String(item.getField("title") || "").slice(0, 40);
+        if (changedSinceLookup(item) || item.deleted || item.isEditable?.() === false) {
+          warnings.push(`"${title}" changed during lookup. Left unchanged.`);
+          continue;
+        }
+        const recid = recids.get(item);
+        if (!recid && roots.size) warnings.push(`Could not identify "${title}" in INSPIRE.`);
+        try {
+          const labels = labelsForRecord(recid, itemLabels(item), data, unresolved);
+          if (!labels.length && !shouldUpdateItemLabels(item)) {
+            if (recid) warnings.push(`No relationship found for "${title}".`);
+            continue;
+          }
+          if (updateItemWithManagedLabels(item, labels)) {
+            await saveItemWithInternalGuard(item);
+            changed++;
+          }
+        } catch (err) {
+          warnings.push(`Could not update "${title}": ${err}`);
+        }
+      }
     }
-    showCornerNotification(
-      ADDON_NAME,
-      lines,
-      skippedCount > 0 ? "warning" : "success",
-    );
+  });
+
+  if (!options.silent) {
+    const lines: string[] = [];
+    if (Settings.offlineMode) {
+      lines.push("Offline mode. Used the local database.");
+    } else if (records.size) {
+      const recent = [...records.values()].filter(record =>
+        !record.refreshed && record.confirmed.references && record.confirmed.citations,
+      ).length;
+      if (refreshed) lines.push(`Refreshed INSPIRE data for ${refreshed} basic paper(s).`);
+      if (recent) lines.push(`Reused recent data for ${recent} basic paper(s).`);
+    }
+    lines.push(`Updated labels on ${changed} item(s).`, ...warnings.slice(0, 5));
+    if (warnings.length > 5) lines.push(`…and ${warnings.length - 5} more warnings.`);
+    showCornerNotification(ADDON_NAME, lines, warnings.length ? "warning" : "success");
   }
 }
 
@@ -1099,7 +876,7 @@ export async function clearLabels(items: Zotero.Item[]): Promise<void> {
   let clearedCount = 0;
 
   for (const item of items) {
-    if (!item.isRegularItem()) continue;
+    if (!item.isRegularItem() || item.isEditable?.() === false) continue;
 
     const currentTitle = item.getField("title") as string;
     const strippedTitle = stripLabel(currentTitle);
@@ -1112,8 +889,8 @@ export async function clearLabels(items: Zotero.Item[]): Promise<void> {
 
     const extra = (item.getField("extra") as string) || "";
     const managedExtra = splitManagedExtra(extra);
-    if (extra && extra.includes(LABEL_LINE_PREFIX)) {
-      const newExtra = buildManagedExtra(managedExtra.otherLines, [], managedExtra.baseTitle);
+    if (extractLabelsFromExtra(extra)) {
+      const newExtra = buildManagedExtra(managedExtra.otherLines, [], strippedTitle);
       item.setField("extra", newExtra);
       hasChanges = true;
     }
@@ -1167,14 +944,11 @@ export async function autoCorrectLabels(_items: Zotero.Item[]): Promise<void> {
     usedNumbers.add(nextNum);
 
     const derived = labels.filter(isDerivedLabel);
-    if (await updateItemWithManagedLabels(item, [`${nextNum}`, ...derived])) {
+    if (updateItemWithManagedLabels(item, [`${nextNum}`, ...derived])) {
       await saveItemWithInternalGuard(item);
     }
     nextNum++;
   }
-
-  const collectionItems = await getCurrentScopeItems();
-  await numberFromBasics(collectionItems);
 
   if (errors.length > 0) {
     showCornerNotification(

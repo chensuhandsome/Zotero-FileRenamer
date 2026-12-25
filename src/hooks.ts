@@ -4,13 +4,10 @@
 
 import { config } from "../package.json";
 import { registerMenu, unregisterMenu } from "./modules/menu";
-import { startAutoUpdater, stopAutoUpdater } from "./modules/autoUpdater";
 import { unregisterFileRenamerColumn } from "./modules/itemTreeColumns";
 import {
   consumeInternalLabelUpdate,
-  ensureLabelConsistencyBeforeActivation,
   filterItemsEligibleForLabelUpdate,
-  numberFromBasics,
   reconcileLabelsOnItems,
 } from "./modules/labeler";
 import {
@@ -19,13 +16,11 @@ import {
   uninstallBasicTitleStyler,
 } from "./modules/titleStyler";
 
-let autoUpdaterPrefObserverIDs: symbol[] = [];
 let titleStylingPrefObserverIDs: symbol[] = [];
 let itemNotifierID: string | undefined;
 let pendingItemUpdateTimer: ReturnType<typeof setTimeout> | undefined;
 let itemUpdateFlushInFlight = false;
-const pendingAddedItemIDs = new Set<number>();
-const pendingModifiedItemIDs = new Set<number>();
+const pendingItemIDs = new Set<number>();
 const ITEM_UPDATE_DEBOUNCE_MS = 350;
 
 function ensurePendingItemFlush(): void {
@@ -39,88 +34,21 @@ function ensurePendingItemFlush(): void {
   }, ITEM_UPDATE_DEBOUNCE_MS);
 }
 
-function schedulePendingItemUpdates(
-  itemIDs: number[],
-  event: "add" | "modify",
-): void {
-  for (const itemID of itemIDs) {
-    if (event === "modify") {
-      pendingAddedItemIDs.delete(itemID);
-      pendingModifiedItemIDs.add(itemID);
-      continue;
-    }
-
-    if (!pendingModifiedItemIDs.has(itemID)) {
-      pendingAddedItemIDs.add(itemID);
-    }
-  }
-
-  ensurePendingItemFlush();
-}
-
 async function flushPendingItemUpdates(): Promise<void> {
-  if (itemUpdateFlushInFlight) {
-    if (
-      (pendingAddedItemIDs.size > 0 || pendingModifiedItemIDs.size > 0) &&
-      !pendingItemUpdateTimer
-    ) {
-      ensurePendingItemFlush();
-    }
-    return;
-  }
-
-  const modifiedItemIDs = [...pendingModifiedItemIDs];
-  const addedItemIDs = [...pendingAddedItemIDs].filter(
-    itemID => !pendingModifiedItemIDs.has(itemID),
-  );
-  pendingModifiedItemIDs.clear();
-  pendingAddedItemIDs.clear();
-
-  if (modifiedItemIDs.length === 0 && addedItemIDs.length === 0) {
-    return;
-  }
-
+  if (itemUpdateFlushInFlight || !pendingItemIDs.size) return;
+  const ids = [...pendingItemIDs];
+  pendingItemIDs.clear();
   itemUpdateFlushInFlight = true;
   try {
-    const modifiedItems = Zotero.Items.get(modifiedItemIDs).filter(
-      item => item && item.isRegularItem(),
-    );
-    if (modifiedItems.length > 0) {
-      await reconcileLabelsOnItems(modifiedItems, {
-        preferCurrentTitle: true,
-        syncBaseFromCurrentTitle: true,
-      });
-      const itemsToUpdate = filterItemsEligibleForLabelUpdate(modifiedItems);
-      if (itemsToUpdate.length > 0) {
-        await numberFromBasics(itemsToUpdate, {
-          silent: true,
-          preferCurrentTitle: true,
-        });
-      }
-    }
-
-    const addedItems = Zotero.Items.get(addedItemIDs).filter(
-      item => item && item.isRegularItem(),
-    );
-    if (addedItems.length > 0) {
-      await reconcileLabelsOnItems(addedItems);
-      const itemsToUpdate = filterItemsEligibleForLabelUpdate(addedItems);
-      if (itemsToUpdate.length > 0) {
-        await numberFromBasics(itemsToUpdate, { silent: true });
-      }
-    }
-
+    const items = filterItemsEligibleForLabelUpdate(Zotero.Items.get(ids));
+    if (!items.length) return;
+    await reconcileLabelsOnItems(items);
     refreshBasicTitleStyling();
   } catch (err) {
-    Zotero.logError(`[FileRenamer] Failed automatic label refresh: ${err}`);
+    Zotero.logError(`[FileRenamer] Failed title reconciliation: ${err}`);
   } finally {
     itemUpdateFlushInFlight = false;
-    if (
-      (pendingAddedItemIDs.size > 0 || pendingModifiedItemIDs.size > 0) &&
-      !pendingItemUpdateTimer
-    ) {
-      ensurePendingItemFlush();
-    }
+    if (pendingItemIDs.size) ensurePendingItemFlush();
   }
 }
 
@@ -140,7 +68,6 @@ function registerItemNotifier(): void {
           return;
         }
 
-        const itemIDs: number[] = [];
         for (const id of ids) {
           const itemID = typeof id === "string" ? parseInt(id, 10) : id;
           if (!Number.isFinite(itemID)) {
@@ -149,14 +76,10 @@ function registerItemNotifier(): void {
           if (consumeInternalLabelUpdate(itemID)) {
             continue;
           }
-          itemIDs.push(itemID);
+          pendingItemIDs.add(itemID);
         }
 
-        if (itemIDs.length === 0) {
-          return;
-        }
-
-        schedulePendingItemUpdates(itemIDs, event);
+        if (pendingItemIDs.size) ensurePendingItemFlush();
       },
     };
 
@@ -175,8 +98,7 @@ function unregisterItemNotifier(): void {
     clearTimeout(pendingItemUpdateTimer);
     pendingItemUpdateTimer = undefined;
   }
-  pendingAddedItemIDs.clear();
-  pendingModifiedItemIDs.clear();
+  pendingItemIDs.clear();
 
   if (!itemNotifierID) {
     return;
@@ -210,7 +132,6 @@ export async function onStartup(): Promise<void> {
     Zotero.logError("[FileRenamer] Failed to register preferences pane: " + err);
   }
 
-  await ensureLabelConsistencyBeforeActivation();
   await onMainWindowLoad(Zotero.getMainWindow());
 
   Zotero.debug("[FileRenamer] Plugin started");
@@ -221,28 +142,7 @@ export async function onMainWindowLoad(_win: Window): Promise<void> {
   unregisterFileRenamerColumn();
   installBasicTitleStyler();
   refreshBasicTitleStyling();
-  startAutoUpdater();
   registerItemNotifier();
-
-  if (
-    autoUpdaterPrefObserverIDs.length === 0 &&
-    (Zotero.Prefs as any).registerObserver
-  ) {
-    const prefNames = [
-      `${config.prefsPrefix}.autoUpdateEnabled`,
-      `${config.prefsPrefix}.autoUpdateFreqHours`,
-    ];
-
-    autoUpdaterPrefObserverIDs = prefNames.map((prefName) =>
-      Zotero.Prefs.registerObserver(
-        prefName,
-        () => {
-          startAutoUpdater();
-        },
-        true,
-      ),
-    );
-  }
 
   if (
     titleStylingPrefObserverIDs.length === 0 &&
@@ -266,7 +166,7 @@ export async function onMainWindowLoad(_win: Window): Promise<void> {
     );
   }
 
-  Zotero.debug("[FileRenamer] Menu registered and Auto-Updater started");
+  Zotero.debug("[FileRenamer] Menu registered");
 }
 
 export async function onMainWindowUnload(_win: Window): Promise<void> {
@@ -275,16 +175,7 @@ export async function onMainWindowUnload(_win: Window): Promise<void> {
 
 export function onShutdown(): void {
   unregisterMenu();
-  stopAutoUpdater();
   unregisterItemNotifier();
-  for (const observerID of autoUpdaterPrefObserverIDs) {
-    try {
-      Zotero.Prefs.unregisterObserver(observerID);
-    } catch {
-      //
-    }
-  }
-  autoUpdaterPrefObserverIDs = [];
   for (const observerID of titleStylingPrefObserverIDs) {
     try {
       Zotero.Prefs.unregisterObserver(observerID);
@@ -294,7 +185,7 @@ export function onShutdown(): void {
   }
   titleStylingPrefObserverIDs = [];
   uninstallBasicTitleStyler();
-  // @ts-ignore
   addon.data.alive = false;
+  delete (Zotero as any)[config.addonInstance];
   Zotero.debug("[FileRenamer] Plugin shut down");
 }

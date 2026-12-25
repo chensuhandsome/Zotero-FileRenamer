@@ -1,6 +1,6 @@
 # Zotero FileRenamer
 
-Zotero FileRenamer 用 INSPIRE-HEP 的参考文献与被引关系，为 Zotero 条目自动生成结构化标签，并把标签放在题名前面。
+Zotero FileRenamer 直接通过 INSPIRE-HEP API 获取参考文献与被引关系，为 Zotero 条目生成结构化标签并放在题名前面。插件可独立运行，无需安装 zotero-inspire。
 
 示例：
 
@@ -9,11 +9,7 @@ Zotero FileRenamer 用 INSPIRE-HEP 的参考文献与被引关系，为 Zotero �
 - `[N1-C2] 第 2 篇引用 N1 的文献`
 - `[N1][N2-C3] 同时和多个基础文献相关的条目`
 
-显示效果是在 Zotero 标题列中直接看到：
-
-```text
-[N1-4] Paper title
-```
+插件在标题中显示标签前缀，在 `Extra` 中保存完整标签，保留 Zotero 原生标签不变。
 
 ## 功能概览
 
@@ -21,6 +17,7 @@ Zotero FileRenamer 用 INSPIRE-HEP 的参考文献与被引关系，为 Zotero �
 - 在 `Extra` 中保存插件管理状态，避免标签漂移
 - 支持把选中文献标记为一级文献（basic / first-order）
 - 根据 INSPIRE 的参考文献与被引关系更新派生标签
+- 手动更新可编辑的 SQLite 引用数据库和选中条目的标签，离线时可使用本地数据
 - 条目进入插件管理时，默认使用当前 Zotero 标题作为题名主体
 - 文献进入插件管理后，用户仍可自由修改题名主体
 - 错误与提示使用 Zotero 右下角/角落通知，不弹独立窗口
@@ -29,13 +26,15 @@ Zotero FileRenamer 用 INSPIRE-HEP 的参考文献与被引关系，为 Zotero �
 ## 兼容性
 
 - 支持 Zotero 7、8、9 和 10（从 v1.1.0 起支持 Zotero 10）
-- 需要目标条目能识别出 INSPIRE recid
+- 一级文献和目标文献均需能匹配到 INSPIRE 记录
 
-插件会按以下顺序识别 INSPIRE recid：
+插件按以下顺序查找 INSPIRE 记录号（`recid`）。
 
-- `archiveLocation` 字段中是纯数字
-- `URL` 字段中包含 `inspirehep.net/literature/...` 或 `.../record/...`
-- `Extra` 字段中包含 INSPIRE 链接
+1. `archive` 为 INSPIRE 或 INSPIRE-HEP 时，读取 `archiveLocation` 中的纯数字记录号。
+2. 读取 `URL` 或 `Extra` 中的 INSPIRE 文献链接（如 `inspirehep.net/literature/...` 或 `.../record/...`），也支持 `Extra` 中单独一行的 `INSPIRE ID: 123456`。
+3. `archive` 留空时，读取 `archiveLocation` 中的纯数字记录号。
+
+如果没有记录号，插件会尝试用 DOI 或 arXiv ID 查询 INSPIRE。支持 Zotero 字段、`Extra` 中以 `DOI:` 或 `arXiv:` 开头的行，以及 `URL` 中的 DOI 或 arXiv 链接。首次查询需要联网，插件仅采用唯一匹配的记录。
 
 ## 安装
 
@@ -59,60 +58,38 @@ npm run build
 
 ## 基本使用流程
 
-1. 把相关文献放在同一个 collection，或者直接在整个 library 中操作
-2. 确保这些文献能识别出 INSPIRE recid
-3. 选中一级文献，右键使用 `FileRenamer -> Mark as Basic`
-4. 对选中文献使用 `Update Labels`，或对当前 collection / library 使用 `Update All`
+1. 把相关文献放在同一个分类中，或者直接在整个文库中操作
+2. 检查文献是否有 INSPIRE 记录号、DOI 或 arXiv ID
+3. 选中一篇或多篇一级文献，右键使用 `FileRenamer -> Mark`
+4. 选中需要更新标签的文献，右键使用 `FileRenamer -> Update`。如需更新整个视图，先在条目列表中**全选**
 5. 在 Zotero 设置中的 `FileRenamer` 面板调整参数
 
 ## 右键菜单说明
 
 插件会在 Zotero 条目右键菜单中增加 `FileRenamer` 子菜单。
 
-### Update Labels
+### Update
 
-只更新当前选中的条目。
+**只有点击 Update 才会查询 INSPIRE 或刷新引用数据库。** 启动 Zotero、修改条目、使用 `Mark` 或 `Clear`、浏览文库时都不会发起查询。插件也不会在后台定时更新。
 
-但排序与识别所依据的一级文献集合，仍然来自当前 collection 或当前 library。
+1. 插件查找**当前视图内所有一级文献**，包括未选中的一级文献。联网时，插件根据[最短更新间隔](#update-interval)向 INSPIRE 请求缺失或过期的数据。离线时只使用本地数据。
+2. 每次点击都会重新计算**选中普通条目**的派生标签，即使这次无需联网。插件保留条目自身的一级标签，也会将只有一个合法手写一级标签的条目纳入管理。未标记条目如果匹配到引用关系，就会获得派生标签。未匹配的未标记条目和带有非法手写前缀的条目保持原样。
+3. 插件移除失效的派生标签。请求失败时，仅保留暂时无法核实的关系所对应的已有标签，其他关系仍可正常更新。
 
-规则：
+**更新前请检查当前视图。** 如果筛选条件隐藏了 `[N1]`，即使数据库中仍有对应的引用关系，`Update` 也会移除选中条目上的 `[N1-4]` 等派生标签。当前视图中没有一级文献时，`Update` 会清除选中条目的全部派生标签。
 
-- 只处理已经有标签的条目
-- 或者标题中手动写入了一个合法 basic 标签的条目
-- 普通未标记条目会被忽略
+### Mark
 
-### Mark as Basic
-
-把选中文献标记为一级文献。
+把选中文献标记为一级文献。`Update` 不会为文献分配新的一级标签。
 
 例如：
 
 - 前缀设置为 `N` 时：`N1`, `N2`, `N3`
 - 前缀留空时：`1`, `2`, `3`
 
-### Clear Labels
+### Clear
 
-清除选中文献上的 FileRenamer 标签。
-
-效果：
-
-- 从标题中去掉可见标签前缀
-- 从 `Extra` 中去掉插件管理的标签行
-- 保留存储的题名主体，方便后续重新进入管理
-
-### Update All
-
-更新当前 collection 中所有符合条件的条目；如果当前没有选中 collection，则更新当前 library 中所有符合条件的条目。
-
-它不会：
-
-- 给普通未标记条目自动加标签
-- 自动修正非法手写前缀
-
-它只会处理：
-
-- 已经被插件管理的条目
-- 或标题中已有一个合法 basic 标签的条目
+从选中条目的标题和 `Extra` 中清除一级标签和派生标签，保留题名主体和 `FileRenamerBase:`。如果清除了某篇一级文献的标签，选中其他相关条目并运行 `Update`，即可移除从这篇文献派生的标签。
 
 ## 标签规则
 
@@ -216,17 +193,21 @@ Zotero 标题字段最终会显示为：
 
 ### `Extra` 中保存的内容
 
-插件会写入两行：
+一篇文献同时拥有一级标签和派生标签时，`Extra` 中会出现以下三行。
 
 ```text
-FileRenamer: N1, N2-C3
+FileRenamerBasic: N1
+FileRenamerDerived: N2-C3
 FileRenamerBase: Base title without labels
 ```
 
 含义：
 
-- `FileRenamer:` 保存真实标签
+- `FileRenamerBasic:` 保存条目自身的一级标签
+- `FileRenamerDerived:` 保存完整的参考文献标签和被引标签
 - `FileRenamerBase:` 保存不带标签前缀的题名主体
+
+插件仍可读取旧版合并存储的 `FileRenamer:` 行。下次重写该条目的标签信息时，插件会将两类标签分开保存。
 
 ### 用户优先的题名主体
 
@@ -240,14 +221,9 @@ FileRenamerBase: Base title without labels
 
 ## 插件如何收集并识别条目
 
-这是插件更新标签时使用的核心逻辑。
-
 ### 作用范围
 
-插件始终以当前 Zotero 视图为准：
-
-- 如果当前选中了 collection，就以该 collection 为范围
-- 否则就以当前 library 为范围
+手动运行 `Update` 时，插件从当前 Zotero 视图中查找一级文献。在分类、文库、保存的搜索或筛选结果中，均以当前可见条目为准。
 
 ### 一级文献集合的识别
 
@@ -275,20 +251,27 @@ FileRenamerBase: Base title without labels
 
 ### 排序规则
 
-- 参考文献标签按 INSPIRE 返回顺序编号
-- citation 标签按 INSPIRE `dateasc` 顺序编号
-- 同一层内，普通标签排在 citation 标签之前
+- 参考文献按 INSPIRE 列表中的原始位置从 1 开始编号。没有记录号的条目也占用一个位置。重复出现的文献使用第一次出现的位置。
+- 插件分页获取引用该一级文献的论文，支持超过 10,000 条的结果。被引标签按 `earliest_date` 从早到晚、从 1 开始编号。日期相同时按记录号的数值升序排列，缺少日期的文献排在最后。
+- 同一篇一级文献的参考文献标签排在被引标签之前。
+
+## 本地引用数据库
+
+插件将 INSPIRE 引用关系和标识符映射保存在独立的 SQLite 文件中，路径为 Zotero 数据目录下的 `zoterofilerenamer/relations.sqlite`。标签和题名主体仍保存在 Zotero 条目上。表结构和编辑方法见[数据库指南](docs/database.md)。
+
+手动编辑数据库后，选中受影响的条目并点击 `Update`，即可重新计算标签。为防止联网刷新覆盖本地修改，可先启用 `Offline Mode`。
+
+升级后首次手动运行 `Update` 时，插件会将旧版按记录保存的 JSON 数据和标识符映射迁移到 SQLite。需要时仍可读取旧版 `localRelationCache` 和 `inspireCache` 首选项中的缓存。
 
 ## 设置项
 
 插件会在 Zotero 设置中注册 `FileRenamer` 面板。
 
-### Auto-Update
+### Update interval
 
-- 开启或关闭后台自动更新
-- 设定更新频率（小时）
+`Update` 下的 `Minimum update interval (hours)` 表示最短更新间隔，默认为 **24 小时**。设为 **0** 后，联网时每次点击 `Update` 都会请求最新数据。间隔设置不影响标签的重新计算。
 
-后台更新会扫描所有 library，但只会重新处理已经有管理标签的条目，或标题中已有一个合法 basic 标签的条目。
+插件分别检查每个标识符的查询时间，以及每篇一级文献的参考文献列表和被引列表的更新时间。例如，若刚更新过参考文献但缺少被引列表，`Update` 只需获取被引列表。
 
 ### Network
 
@@ -324,11 +307,23 @@ FileRenamerBase: Base title without labels
 
 ## 限制
 
-- 标签生成依赖 INSPIRE recid
-- `Update Labels` 虽然只更新选中条目，但一级文献集合仍来自当前 collection 或 library
+- 派生标签要求两篇文献均能匹配到 INSPIRE 记录
+- `Update` 只改动选中条目的标签，一级文献集合来自当前视图
 - 未标记条目只能手动创建一级标签，不能手动创建派生标签
 
 ## 更新日志
+
+### 1.3.0
+
+- 引用数据和标识符映射迁移到独立、可编辑的 SQLite 数据库。
+- 取消后台自动更新。只有手动点击 `Update` 才会查询 INSPIRE，可设置最短更新间隔。
+- 在 `Extra` 中分开保存一级标签和派生标签。更新时清除失效的派生标签，保留条目自身的一级标签。
+
+### 1.2.0
+
+- 右键菜单简化为 `Update`、`Mark`、`Clear`。使用 `Update` 即可同时刷新数据库和选中条目的标签。
+- 直接查询 INSPIRE-HEP，支持通过 DOI 和 arXiv ID 匹配记录、分页获取被引列表并按时间排序编号。
+- 新的本地 JSON 数据库支持离线使用。参考文献和被引列表可分别使用缓存，后台更新按文库独立处理。
 
 ### 1.1.0
 
@@ -346,10 +341,15 @@ npm run build
 npm start
 ```
 
+`npm test` 使用 Vitest 运行自动化测试。建议使用 Node.js 24 运行 SQLite 集成测试。
+
 主要源码位置：
 
 - `src/modules/labeler.ts`：标签解析、存储与更新
 - `src/modules/menu.ts`：右键菜单
 - `src/modules/settings.ts`：设置读取
 - `src/modules/titleStyler.ts`：标题颜色
-- `src/modules/inspireApi.ts`：INSPIRE 数据抓取与缓存
+- `src/modules/inspireApi.ts`：INSPIRE 数据与缓存管理
+- `src/modules/relationDatabase.ts`：SQLite 表结构、数据迁移与存储
+- `src/modules/inspireClient.ts`：INSPIRE 请求、分页和编号
+- `src/modules/inspireIdentifiers.ts`：识别 INSPIRE 记录号、DOI 和 arXiv ID

@@ -1,6 +1,6 @@
 # Zotero FileRenamer
 
-Zotero FileRenamer adds structured labels to Zotero item titles based on INSPIRE-HEP reference and citation relationships.
+Zotero FileRenamer adds structured labels to Zotero item titles using references and citations from the INSPIRE-HEP API. It works independently of the zotero-inspire plugin.
 
 Typical results look like:
 
@@ -9,7 +9,7 @@ Typical results look like:
 - `[N1-C2] A paper that cites N1`
 - `[N1][N2-C3] A paper related to more than one basic paper`
 
-The visible label prefix is written into the Zotero title field, while the managed state is also stored in `Extra`.
+FileRenamer writes the visible prefix to the Zotero title and saves the full set of labels in `Extra`. Zotero's native tags stay unchanged.
 
 ## What It Does
 
@@ -17,21 +17,22 @@ The visible label prefix is written into the Zotero title field, while the manag
 - derives second-layer labels from INSPIRE references and citations
 - keeps managed labels stable in `Extra`
 - preserves the editable title body separately from the label prefix
-- supports current-view updates from the right-click menu
-- keeps a local FileRenamer relation cache and a separate INSPIRE cache
-- supports offline reuse of cached INSPIRE relation data
+- updates the editable SQLite citation database and selected labels on demand
+- supports offline updates using local data
 - can color basic and derived items differently in the Zotero item list
 
 ## Requirements
 
 - Zotero 7, 8, 9 or 10 (Zotero 10 is supported from v1.1.0)
-- INSPIRE recids available on items you want to derive labels for
+- An identifier that links each basic paper and each target paper to an INSPIRE record
 
-The plugin looks for an INSPIRE recid in this order:
+FileRenamer recognizes these sources of an INSPIRE record number (`recid`).
 
-1. `archiveLocation` when it is numeric
-2. the Zotero `URL` field when it contains an INSPIRE literature or record URL
-3. the `Extra` field when it contains an INSPIRE literature or record URL
+1. A numeric `archiveLocation` when the archive is INSPIRE or INSPIRE-HEP.
+2. An INSPIRE literature or record link in `URL` or `Extra`, or an `INSPIRE ID: 123456` line in `Extra`.
+3. A numeric `archiveLocation` when the archive is blank.
+
+If the record number is missing, FileRenamer can look it up by DOI or arXiv ID. It accepts identifiers in Zotero fields, `DOI:` or `arXiv:` lines in `Extra`, and DOI or arXiv links in `URL`. The first lookup requires a network connection and a unique match in INSPIRE.
 
 ## Installation
 
@@ -55,35 +56,26 @@ The packaged add-on is written to `build/`.
 ## Basic Workflow
 
 1. Put related papers in the same collection, or work from a library-level view.
-2. Make sure the papers can be matched to INSPIRE recids.
-3. Select one or more root papers and run `FileRenamer -> Mark as Basic`.
-4. Run `FileRenamer -> Update Labels` on selected items, or `FileRenamer -> Update All` on the current view.
+2. Check that the papers have INSPIRE identifiers, DOIs or arXiv IDs.
+3. Select one or more root papers, right-click and choose `FileRenamer -> Mark`.
+4. Select the papers you want to label and choose `FileRenamer -> Update`. To update the whole view, use **Select All** first.
 5. Adjust settings in the Zotero `FileRenamer` preference pane if needed.
 
 ## Menu Actions
 
 The plugin adds a `FileRenamer` submenu to the Zotero item right-click menu.
 
-### Update Labels
+### Update
 
-Updates the selected regular items only.
+Only **Update** can contact INSPIRE or refresh the citation database. Starting Zotero, editing an item, using `Mark` or `Clear`, and browsing a library do not trigger lookups. There is no background timer.
 
-Behavior:
+1. FileRenamer finds **all basic papers in the current view**, including unselected ones. Online, it fetches missing or outdated INSPIRE data according to the [minimum interval](#update-interval). Offline, it uses local data only.
+2. Every click recalculates derived labels for **selected regular items only**, even when no network request is due. FileRenamer keeps each item's own basic label, adopts a single valid hand-written basic label and adds derived labels for matching relationships. It leaves unmatched unlabeled papers and invalid hand-written prefixes alone.
+3. Update removes obsolete derived labels. If a request fails, existing labels for the relationships it could not verify are preserved. Other relationships can still be updated.
 
-- already managed items are refreshed in place
-- items with one legal hand-written basic label are brought under management
-- unlabeled items are only given a derived label if a relationship can be caught from the current basic set
-- unlabeled items are not turned into new basic items by this action
+**Check the current view before updating.** If a filter hides `[N1]`, Update removes labels such as `[N1-4]` from selected papers, even if the relationship is still in the database. If no basic papers remain in view, Update clears all derived labels on the selection.
 
-For an unlabeled selected item, relationship lookup priority is:
-
-1. FileRenamer local relation cache
-2. INSPIRE cache
-3. live INSPIRE lookup
-
-If one of those paths finds a match, the item receives the corresponding derived label. If all three fail, the item stays unlabeled and the notification explains that no match was found.
-
-### Mark as Basic
+### Mark
 
 Assigns a new first-order or basic label to the selected items.
 
@@ -92,28 +84,11 @@ Examples:
 - with prefix `N`: `N1`, `N2`, `N3`
 - with empty prefix: `1`, `2`, `3`
 
-Use this when you want to create a new root paper deliberately. `Update Labels` does not do this.
+Use `Mark` to create new root papers. `Update` never assigns a new basic label.
 
-### Clear Labels
+### Clear
 
-Removes FileRenamer labels from the selected items.
-
-Effects:
-
-- the visible title prefix is removed
-- the managed `FileRenamer:` label line is removed from `Extra`
-- the stored base title is kept so the title body remains clean if the item is managed again later
-
-### Update All
-
-Updates all eligible items in the current view.
-
-Rules:
-
-- only the visible current view is processed
-- plain unlabeled items are ignored
-- illegal hand-written prefixes are left unchanged
-- only items that already have managed labels, or one legal hand-written basic label, are updated
+Removes both basic and derived labels from the selected items' titles and `Extra`. It keeps the title body and `FileRenamerBase:`. To remove labels derived from a cleared basic paper on other items, select those items and run `Update`.
 
 ## Label Model
 
@@ -187,14 +162,18 @@ Visible title:
 Managed metadata in `Extra`:
 
 ```text
-FileRenamer: N1, N2-C3
+FileRenamerBasic: N1
+FileRenamerDerived: N2-C3
 FileRenamerBase: Base title without labels
 ```
 
 Meaning:
 
-- `FileRenamer:` stores the managed labels
+- `FileRenamerBasic:` stores the item's own basic label
+- `FileRenamerDerived:` stores the full list of reference and citation labels
 - `FileRenamerBase:` stores the title body without the label prefix
+
+FileRenamer still reads the combined `FileRenamer:` line from older versions. It separates the labels the next time it rewrites the item's managed data.
 
 Once an item is managed:
 
@@ -206,7 +185,7 @@ Once an item is managed:
 
 ### Scope
 
-The plugin always works from the current Zotero item view.
+Manual updates use the current Zotero item view to find basic papers.
 
 That means:
 
@@ -220,24 +199,13 @@ Inside the current view, the plugin treats an item as part of the basic set only
 
 - is a regular Zotero item
 - has exactly one basic label
-- has an INSPIRE recid
+- can be matched to an INSPIRE recid
 
 Those items become the roots used for derived labeling.
 
 ### Derived Label Resolution
 
-For each current basic item, relation data is resolved in this order:
-
-1. FileRenamer local relation cache
-2. INSPIRE cache
-3. live INSPIRE lookup, if allowed
-
-The relation data contains:
-
-- references of the basic paper
-- citations to the basic paper
-
-An item receives:
+FileRenamer compares a target's record number with each basic paper's two lists.
 
 - `Base-N` when its recid appears in the base paper's references
 - `Base-CN` when its recid appears in the base paper's citations
@@ -246,73 +214,27 @@ An item may receive labels from more than one basic paper.
 
 ### Ordering
 
-- references keep the order returned by INSPIRE
-- citations use INSPIRE chronological order with `dateasc`
-- within the same layer, non-citation labels sort before citation labels
+- References retain their original positions in the INSPIRE list, counting from 1. Entries without a record number still occupy a position. Repeated references use the first occurrence.
+- FileRenamer retrieves citing papers across pages, including results beyond 10,000. It numbers them from 1 by `earliest_date`, oldest first. Ties are sorted by numeric record number, and undated papers come last.
+- For a given basic paper, reference labels appear before citation labels.
 
-## Cache Layers
+## Local Citation Database
 
-The plugin uses three different storage layers. They are related, but they are not the same.
+FileRenamer stores INSPIRE relationships and identifier mappings in a standalone SQLite file at `zoterofilerenamer/relations.sqlite` inside the Zotero data directory. The labels and title body remain on the Zotero items. See the [database guide](docs/database.md) for the schema and editing instructions.
 
-### 1. Item-Local FileRenamer State
+After editing the database, select the affected items and click `Update` to recalculate their labels. To apply local edits without an online refresh replacing them, enable `Offline Mode` first.
 
-Stored directly on the item:
-
-- title prefix
-- `FileRenamer:` line in `Extra`
-- `FileRenamerBase:` line in `Extra`
-
-This is the authoritative managed state for an already labeled item.
-
-### 2. FileRenamer Local Relation Cache
-
-Stored in Zotero preferences under the FileRenamer namespace.
-
-Each entry is keyed by item recid and may contain:
-
-- `labels`
-- `references`
-- `citations`
-- `hasFetchedRelations`
-- `timestamp`
-
-This is FileRenamer's own local database. It is used before the plugin checks INSPIRE cache.
-
-When a new item is labeled through relationship lookup, the plugin also updates this local relation cache for that recid.
-
-### 3. INSPIRE Cache
-
-Stored separately in Zotero preferences.
-
-Each entry is keyed by basic-item recid and stores:
-
-- `references`
-- `citations`
-- `timestamp`
-
-Rules:
-
-- normal cache lifetime is 7 days
-- offline mode always uses cached data when available
-- if refresh fails, stale cached data is kept instead of being replaced by empty relations
-- if only one side refreshes successfully, the other side keeps its previous cached value
+The first manual `Update` after upgrading migrates the previous per-record JSON files and identifier mappings to SQLite. FileRenamer can still read the older `localRelationCache` and `inspireCache` preferences as a fallback.
 
 ## Settings
 
 The plugin registers a `FileRenamer` pane in Zotero settings.
 
-### Auto-Update
+### Update interval
 
-- enable or disable the background updater
-- choose the refresh interval in hours
+Under `Update`, the `Minimum update interval (hours)` setting defaults to **24**. Set it to **0** to request fresh data each time you click `Update` while online. The interval never delays label recalculation.
 
-The background updater:
-
-- scans all libraries
-- silently refreshes eligible labels
-- reuses or refreshes INSPIRE cache data
-- only processes already managed items, or items with one legal hand-written basic label
-- does not create labels for plain unlabeled items
+FileRenamer checks the age of each identifier lookup and each paper's reference and citation lists independently. For example, if a paper's references were refreshed today but its citations are missing, `Update` can fetch just its citations.
 
 ### Network
 
@@ -345,16 +267,28 @@ Typical warnings include:
 - missing INSPIRE recids
 - invalid hand-written prefixes left unchanged
 - items with multiple basic labels skipped
-- unlabeled selected items for which no FileRenamer cache, INSPIRE cache, or live INSPIRE match was found
+- selected items with no matching reference or citation
 
 ## Limitations
 
-- label generation depends on INSPIRE recids being available
-- `Update Labels` uses the current view basic set, even when only a few items are selected
-- only `Mark as Basic` creates a new basic label on demand
+- derived labels require both papers to match INSPIRE records
+- `Update` uses all basic papers in the current view, even when only a few items are selected
+- only `Mark` creates a new basic label on demand
 - only basic labels may be created by hand on an unlabeled item
 
 ## Changelog
+
+### 1.3.0
+
+- Moved citation data and identifier mappings into an editable standalone SQLite database.
+- Replaced automatic refreshes with a minimum interval between manual INSPIRE requests.
+- Separated basic and derived labels in `Extra`. Update now clears obsolete derived labels while retaining each item's own basic label.
+
+### 1.2.0
+
+- The item menu now contains `Update`, `Mark` and `Clear`. A single update refreshes the database and selected labels.
+- Direct INSPIRE-HEP lookups support DOI and arXiv IDs, paginated citations and consistent chronological numbering.
+- The local JSON database supports offline use and independent recovery of reference and citation lists. Background refreshes use each library's own basic papers.
 
 ### 1.1.0
 
@@ -367,17 +301,21 @@ Typical warnings include:
 Useful commands:
 
 ```bash
+npm test
 npm run build
 npm start
 ```
 
-`npm test` is still available, but no bundled automated test files are currently shipped in this repository.
+`npm test` runs the automated test suite with Vitest. Use Node.js 24 for the SQLite integration tests.
 
 Source layout:
 
 - `src/modules/labeler.ts`: label parsing, storage, and update logic
 - `src/modules/menu.ts`: right-click menu actions
-- `src/modules/inspireApi.ts`: INSPIRE fetch and cache handling
+- `src/modules/inspireApi.ts`: INSPIRE data and cache handling
+- `src/modules/relationDatabase.ts`: SQLite schema, migration and storage
+- `src/modules/inspireClient.ts`: INSPIRE requests, pagination and numbering
+- `src/modules/inspireIdentifiers.ts`: INSPIRE record numbers, DOIs and arXiv IDs
 - `src/modules/settings.ts`: preference access
 - `src/modules/titleStyler.ts`: title coloring
 - `addon/content/preferences.xhtml`: preference pane UI

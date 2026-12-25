@@ -1,6 +1,5 @@
 /* eslint-disable no-undef */
-pref("__prefsPrefix__.autoUpdateEnabled", true);
-pref("__prefsPrefix__.autoUpdateFreqHours", 24);
+pref("__prefsPrefix__.minimumUpdateIntervalHours", 24);
 pref("__prefsPrefix__.offlineMode", false);
 pref("__prefsPrefix__.maxLabelsShown", 5);
 pref("__prefsPrefix__.labelColor", "#dc2626");
